@@ -205,7 +205,10 @@ impl LlamaBayApp {
     ) {
         let flag = spec.canonical_flag.clone();
         let is_json = spec.widget == WidgetKind::Json;
-        let title = format!("{} ({})", spec.title(), flag);
+        let title = match spec.curated_title() {
+            Some(t) => format!("{t} ({flag})"),
+            None => flag.clone(),
+        };
         let initial = self.get_param_text(&flag);
 
         let textarea_state = cx.new(|cx| {
@@ -313,7 +316,10 @@ impl LlamaBayApp {
         cx: &mut Context<Self>,
     ) {
         let flag = spec.canonical_flag.clone();
-        let title = format!("{} ({})", spec.title(), flag);
+        let title = match spec.curated_title() {
+            Some(t) => format!("{t} ({flag})"),
+            None => flag.clone(),
+        };
         let choices = spec.choices.clone();
         let current: HashSet<String> = self
             .active_values()

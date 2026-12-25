@@ -291,6 +291,9 @@ mod tests {
                 app.toggle_locale(window, cx);
                 assert_eq!(app.view.locale, "zh-CN");
                 assert_eq!(i18n::tr("header.start"), "启动");
+                assert_eq!(i18n::tr("header.more"), "更多");
+                assert_eq!(i18n::tr("browser.quick_settings"), "常用配置");
+                assert_eq!(i18n::tr("browser.advanced_params"), "高级参数");
                 assert_eq!(
                     app.search_input
                         .read(cx)

@@ -72,7 +72,6 @@ pub struct ParamSpec {
     pub group: GroupId,
     pub order: u16,
     pub i18n_key: Option<&'static str>,
-    pub fallback_title: String,
     pub widget: WidgetKind,
     pub choices: Vec<String>,
     pub default_display: Option<String>,
@@ -92,15 +91,40 @@ pub struct ParamSpec {
 }
 
 impl ParamSpec {
-    /// Localized display title for this parameter.
-    pub fn title(&self) -> String {
+    /// Localized curated display title if an explicit overlay key or convention
+    /// `param.<flag_snake>` translation exists in the active locale.
+    pub fn curated_title(&self) -> Option<String> {
         if let Some(key) = self.i18n_key {
             let translated = i18n::tr(key);
-            if translated != key {
-                return translated;
+            if translated != key && !translated.trim().is_empty() {
+                return Some(translated);
             }
         }
-        self.fallback_title.clone()
+        if let Some(translated) = lookup_flag_i18n(&self.canonical_flag) {
+            return Some(translated);
+        }
+        for alias in &self.flags {
+            if alias != &self.canonical_flag
+                && alias.starts_with("--")
+                && !alias.starts_with("--no-")
+                && let Some(translated) = lookup_flag_i18n(alias)
+            {
+                return Some(translated);
+            }
+        }
+        None
+    }
+
+    /// Best display title for logs, dialogs, and validation messages:
+    /// prefers the curated localized title and falls back to the canonical flag itself.
+    pub fn title(&self) -> String {
+        self.curated_title()
+            .unwrap_or_else(|| self.canonical_flag.clone())
+    }
+
+    /// Clean single-line summary extracted from upstream `--help` text for uncurated flags.
+    pub fn short_help(&self) -> Option<String> {
+        extract_short_help(&self.help)
     }
 
     pub fn display_flags(&self) -> String {
@@ -119,7 +143,9 @@ impl ParamSpec {
                 .flags
                 .iter()
                 .any(|f| f.to_ascii_lowercase().contains(query_lower))
-            || self.title().to_ascii_lowercase().contains(query_lower)
+            || self
+                .curated_title()
+                .is_some_and(|t| t.to_ascii_lowercase().contains(query_lower))
             || self.help.to_ascii_lowercase().contains(query_lower)
             || self
                 .env_var
@@ -222,7 +248,6 @@ impl Catalog {
                 _ => ParamValue::Text(s.to_string()),
             });
 
-            let fallback_title = prettify_flag(&item.canonical_flag);
             let is_secret = overlay.is_some_and(|o| o.secret)
                 || matches!(
                     item.canonical_flag.as_str(),
@@ -236,7 +261,6 @@ impl Catalog {
                 group,
                 order,
                 i18n_key: overlay.and_then(|o| o.i18n_key),
-                fallback_title,
                 widget,
                 choices,
                 default_display: item.default_value,
@@ -331,17 +355,147 @@ impl Catalog {
     }
 }
 
-fn prettify_flag(flag: &str) -> String {
-    flag.trim_start_matches('-')
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                None => String::new(),
+fn lookup_flag_i18n(flag: &str) -> Option<String> {
+    let trimmed = flag.trim_start_matches('-');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let slug = trimmed.replace('-', "_");
+    let key = format!("param.{slug}");
+    let translated = i18n::tr(&key);
+    if translated != key && !translated.trim().is_empty() {
+        Some(translated)
+    } else {
+        None
+    }
+}
+
+fn extract_short_help(help: &str) -> Option<String> {
+    let mut kept = Vec::new();
+    for line in help.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            if !kept.is_empty() {
+                break;
             }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+            continue;
+        }
+        let lower = t.to_ascii_lowercase();
+        if lower.starts_with("(env:")
+            || lower.starts_with("allowed values:")
+            || lower.starts_with("available tools:")
+            || lower.starts_with("- ")
+            || lower.starts_with("* ")
+            || lower.starts_with("note:")
+            || lower.starts_with("see ")
+        {
+            break;
+        }
+        kept.push(t);
+    }
+
+    if kept.is_empty() {
+        return None;
+    }
+
+    let joined = kept.join(" ");
+    let without_links = strip_markdown_links(&joined);
+    let without_meta = strip_metadata_parens(&without_links);
+
+    let mut collapsed = String::with_capacity(without_meta.len());
+    let mut prev_ws = false;
+    for ch in without_meta.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                collapsed.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_ws = false;
+        }
+    }
+
+    let mut trimmed = collapsed
+        .trim()
+        .trim_end_matches(['.', ',', ':', ';', '-'])
+        .trim();
+
+    if let Some(before) = trimmed
+        .strip_suffix(" Values")
+        .or_else(|| trimmed.strip_suffix(" values"))
+    {
+        trimmed = before.trim_end_matches(['.', ',', ':', ';', '-']).trim();
+    }
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut chars = trimmed.chars();
+    let first = chars.next()?;
+    let mut result = String::with_capacity(trimmed.len());
+    if first.is_ascii_lowercase() {
+        result.push(first.to_ascii_uppercase());
+    } else {
+        result.push(first);
+    }
+    result.push_str(chars.as_str());
+
+    if result.chars().count() > 96 {
+        let mut truncated: String = result.chars().take(95).collect();
+        while truncated.ends_with(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':')) {
+            truncated.pop();
+        }
+        truncated.push('…');
+        Some(truncated)
+    } else {
+        Some(result)
+    }
+}
+
+fn strip_markdown_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open_br) = rest.find('[') {
+        out.push_str(&rest[..open_br]);
+        let after_br = &rest[open_br + 1..];
+        if let Some(close_br) = after_br.find("](") {
+            let after_paren = &after_br[close_br + 2..];
+            if let Some(close_paren) = after_paren.find(')') {
+                rest = &after_paren[close_paren + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest = after_br;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_metadata_parens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find('(') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find(')') {
+            let inner = &after_open[..close];
+            let lower = inner.trim().to_ascii_lowercase();
+            if lower.starts_with("env:") || lower.contains("default:") {
+                rest = &after_open[close + 1..];
+                continue;
+            }
+            out.push('(');
+            out.push_str(inner);
+            out.push(')');
+            rest = &after_open[close + 1..];
+        } else {
+            out.push('(');
+            rest = after_open;
+        }
+    }
+    out.push_str(rest);
+    out
 }

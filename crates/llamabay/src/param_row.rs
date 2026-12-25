@@ -49,34 +49,51 @@ impl LlamaBayApp {
         }
         let tooltip_text = tooltip_parts.join("\n");
 
+        let curated_title = spec.curated_title();
+        let short_help = if curated_title.is_none() {
+            spec.short_help()
+        } else {
+            None
+        };
+
+        let title_color = if show_error {
+            cx.theme().danger
+        } else {
+            cx.theme().foreground
+        };
+
+        let mut left_labels = h_flex().gap_1p5().items_center().min_w_0();
+        if let Some(title) = curated_title {
+            left_labels = left_labels
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(title_color)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(flag.clone()),
+                );
+        } else {
+            left_labels = left_labels.child(
+                div()
+                    .text_xs()
+                    .font_medium()
+                    .text_color(title_color)
+                    .child(flag.clone()),
+            );
+        }
+
         let mut label_row = h_flex()
             .w_full()
             .justify_between()
             .items_center()
             .gap_1p5()
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .items_center()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(if show_error {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().foreground
-                            })
-                            .child(spec.title()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(flag.clone()),
-                    ),
-            );
+            .child(left_labels);
 
         let mut right_badges = h_flex().gap_1().items_center();
         if spec.secret {
@@ -414,7 +431,7 @@ impl LlamaBayApp {
             }
         };
 
-        v_flex()
+        let mut row_card = v_flex()
             .w_full()
             .gap_1()
             .p_2()
@@ -428,8 +445,19 @@ impl LlamaBayApp {
                 cx.theme().border.opacity(0.6)
             })
             .min_w(px(220.0))
-            .child(label_row)
-            .child(control)
+            .child(label_row);
+
+        if let Some(summary) = short_help {
+            row_card = row_card.child(
+                div()
+                    .w_full()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary),
+            );
+        }
+
+        row_card.child(control)
     }
 }
 
