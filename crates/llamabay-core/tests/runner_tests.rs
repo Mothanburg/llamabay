@@ -22,7 +22,7 @@ fn spawns_streams_logs_and_stops_cleanly() {
     let argv = vec![
         "cmd".to_string(),
         "/C".to_string(),
-        "echo ready-line && ping -n 30 127.0.0.1 >nul".to_string(),
+        "echo ready-line&& ping -n 30 127.0.0.1 >nul".to_string(),
     ];
 
     let pid = runner.start(LaunchRequest::new(argv)).expect("spawn dummy");
@@ -32,7 +32,11 @@ fn spawns_streams_logs_and_stops_cleanly() {
     let mut saw_line = false;
     while Instant::now() < deadline {
         let _ = runner.drain_events();
-        if runner.logs_snapshot().iter().any(|l| l == "ready-line") {
+        if runner
+            .logs_snapshot()
+            .iter()
+            .any(|l| l.trim() == "ready-line")
+        {
             saw_line = true;
             break;
         }

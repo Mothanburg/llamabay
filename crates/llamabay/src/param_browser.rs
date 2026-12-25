@@ -268,16 +268,18 @@ impl LlamaBayApp {
                 });
             }
 
-            accordion = accordion.on_toggle_click(cx.listener(move |this, open_indices, _, cx| {
-                let mut next_open = std::collections::HashSet::new();
-                for &idx in open_indices {
-                    if let Some(&g) = groups_for_toggle.get(idx) {
-                        next_open.insert(g);
+            accordion = accordion.on_toggle_click(cx.listener(
+                move |this, open_indices: &[usize], _, cx| {
+                    let mut next_open = std::collections::HashSet::new();
+                    for &idx in open_indices {
+                        if let Some(&g) = groups_for_toggle.get(idx) {
+                            next_open.insert(g);
+                        }
                     }
-                }
-                this.expanded_groups = next_open;
-                cx.notify();
-            }));
+                    this.expanded_groups = next_open;
+                    cx.notify();
+                },
+            ));
 
             container =
                 container.child(div().w_full().rounded_lg().bg(card_bg(cx)).child(accordion));
