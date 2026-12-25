@@ -1,0 +1,60 @@
+name: Bug Report
+description: Report a crash, UI glitch, process issue, or parameter parsing bug in LlamaBay
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thanks for reporting a bug! Please **remove any API keys, tokens, or private paths**
+        before pasting logs, presets, or `state.json`.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows (x64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (X11)
+        - Linux (Wayland)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: llamabay_version
+    attributes:
+      label: LlamaBay Version
+      placeholder: "e.g. v0.1.0 or commit hash"
+    validations:
+      required: true
+  - type: input
+    id: llama_cpp_version
+    attributes:
+      label: llama.cpp Version & Binary Mode
+      placeholder: "e.g. llama serve b13499, standalone llama-server, or ik_llama.cpp"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including expected vs. actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open LlamaBay
+        2. Select ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or `--help` Output
+      description: Paste sanitized logs or the relevant `--help` snippet if this is a parameter parsing issue.
+      render: text

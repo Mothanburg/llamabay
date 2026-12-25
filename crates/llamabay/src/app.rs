@@ -81,13 +81,15 @@ impl LlamaBayApp {
 
         if let Some(backup_path) = corrupt_backup_notice {
             let p = backup_path.display().to_string();
-            window.push_notification(
-                Notification::warning(i18n::tr_fmt(
-                    "notification.corrupt_state_backup",
-                    &[("path", &p)],
-                )),
-                cx,
-            );
+            window.defer(cx, move |window, cx| {
+                window.push_notification(
+                    Notification::warning(i18n::tr_fmt(
+                        "notification.corrupt_state_backup",
+                        &[("path", &p)],
+                    )),
+                    cx,
+                );
+            });
         }
 
         let pending_params = if let Some((_, preset)) = startup_preset {

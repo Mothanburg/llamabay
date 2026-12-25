@@ -176,6 +176,80 @@ fn parses_list_devices_output() {
 }
 
 #[test]
+fn parses_standalone_legacy_llama_server_help() {
+    let legacy_help = "\
+----- common params -----
+-m,    --model FNAME                    model path (env: LLAMA_ARG_MODEL)
+-c,    --ctx-size N                     size of the prompt context (default: 4096)
+-ngl,  --gpu-layers N                   number of layers to store in VRAM
+--mmap, --no-mmap                       memory-map model (default: enabled)
+--mlock                                 force system to keep model in RAM (default: false)
+-md,   --model-draft FNAME              draft model for speculative decoding
+-td,   --threads-draft N                number of threads for draft generation
+
+----- example-specific params -----
+--host HOST                             ip address to listen (default: 127.0.0.1)
+--port PORT                             port to listen (default: 8080)
+--api-key KEY                           API key to use for authentication
+";
+    assert!(looks_like_server_help(legacy_help));
+    let catalog = Catalog::from_help(legacy_help);
+    assert!(catalog.contains_flag("--model"));
+    assert!(catalog.contains_flag("--mmap"));
+    assert!(catalog.contains_flag("--mlock"));
+    assert_eq!(catalog.resolve_flag("-ngl"), Some("--gpu-layers"));
+    assert_eq!(catalog.resolve_flag("-md"), Some("--model-draft"));
+
+    let mmap = catalog.get("--mmap").expect("--mmap present");
+    assert_eq!(mmap.widget, WidgetKind::Tristate);
+    assert_eq!(mmap.negative_flag.as_deref(), Some("--no-mmap"));
+    assert!(mmap.curated_title().is_some());
+
+    let mlock = catalog.get("--mlock").expect("--mlock present");
+    assert!(mlock.curated_title().is_some());
+
+    let draft = catalog.get("--model-draft").expect("--model-draft present");
+    assert!(draft.curated_title().is_some());
+}
+
+#[test]
+fn parses_fork_custom_section_and_indented_help() {
+    let fork_help = "\
+----- common params -----
+  -m, --model FNAME                     model path
+                                        - note: supports split GGUF shards
+  -c, --ctx-size N                      prompt context size (default: 4096)
+
+----- example-specific params -----
+  --host HOST                           listen host (default: 127.0.0.1)
+  --port PORT                           listen port (default: 8080)
+
+----- ik_llama params -----
+  --iqk-mul-mat                         enable custom IQK matrix multiplication kernels (default: true)
+                                        - note: recommended for quantized MoE models
+  --smart-expert-reduction N            prune low-weight MoE experts dynamically (default: 0)
+";
+    assert!(looks_like_server_help(fork_help));
+    let raw = parse_help(fork_help);
+    assert_eq!(raw.len(), 6);
+
+    let catalog = Catalog::from_help(fork_help);
+    let iqk = catalog.get("--iqk-mul-mat").expect("--iqk-mul-mat present");
+    assert_eq!(iqk.group, GroupId::Other);
+    assert!(iqk.curated_title().is_none());
+    assert_eq!(iqk.title(), "--iqk-mul-mat");
+    let help_summary = iqk.short_help().expect("short_help present");
+    assert!(help_summary.contains("IQK matrix multiplication"));
+    assert!(!help_summary.contains("default:"));
+
+    let ser = catalog
+        .get("--smart-expert-reduction")
+        .expect("--smart-expert-reduction present");
+    assert_eq!(ser.group, GroupId::Other);
+    assert_eq!(ser.default_display.as_deref(), Some("0"));
+}
+
+#[test]
 fn probes_local_llama_binary_if_installed() {
     if let Some((info, help)) = llamabay_core::binary::detect_default_binary() {
         let catalog = Catalog::from_help(&help);

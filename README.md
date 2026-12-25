@@ -1,83 +1,100 @@
 # LlamaBay
 
 [![CI](https://github.com/Mothanburg/llamabay/actions/workflows/ci.yml/badge.svg)](https://github.com/Mothanburg/llamabay/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Mothanburg/llamabay?include_prereleases)](https://github.com/Mothanburg/llamabay/releases)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 **English** | [简体中文](README.zh-CN.md)
 
-A **single-binary, zero-runtime, cross-platform GUI launcher** for [`llama.cpp`](https://github.com/ggml-org/llama.cpp) (`llama serve`, `llama-server`, and forks like `ik_llama.cpp`), built in Rust with [`gpui-kit`](https://github.com/longbridge/gpui-kit).
+A lightweight, cross-platform desktop GUI launcher for [`llama.cpp`](https://github.com/ggml-org/llama.cpp) servers (`llama serve`, `llama-server`, and compatible forks), built in Rust with [`gpui-kit`](https://github.com/longbridge/gpui-kit).
 
-**No Electron. No Python. No WebView. No hardcoded stale flag tables. No reinvented chat UI.**
+Distributed as a single native executable — no Python, Node.js, Electron, or WebView required. LlamaBay does not bundle `llama.cpp` or reinvent a chat UI; it focuses on configuring, validating, starting, monitoring, and stopping your local server cleanly.
 
 ---
 
-## Why LlamaBay?
+## Download
 
-`llama.cpp` ships multiple builds per day. Hardcoded GUI launchers go stale within weeks, while official zero-config apps hide advanced parameters and omit Linux. LlamaBay focuses strictly on being a fast, native, future-proof control bay for power users and developers.
+Prebuilt binaries are published on [GitHub Releases](https://github.com/Mothanburg/llamabay/releases):
 
-| Tool | Runtime / Delivery | Platforms | Flag Coverage | Chat / Proxy Bloat |
-| :--- | :--- | :--- | :--- | :--- |
-| **LlamaBay** | **Single native binary (Rust + GPUI)** | **Windows · macOS · Linux** | **100% live `--help` introspection + curated overlay + Upgrade Flag Diff** | None (opens native WebUI + copies API URLs) |
-| Official `Llama` App | Swift / WinUI 3 | macOS 15+ (Apple Silicon) · Win11 | Minimal / hidden | Built-in catalog & overlay |
-| LM Studio / Jan | Electron / heavy bundle | Win · macOS · Linux | Partial, lags nightly builds | Full all-in-one suite |
-| `llama-swap` | Single Go binary (YAML) | Win · macOS · Linux | Manual YAML only | Multi-model hot-swap proxy |
-| Python / .NET GUIs | Python / PySide / .NET runtime | Often Windows-first | Hardcoded flag lists | Often bundles chat / bench / downloaders |
+| Platform | Archive | Contents |
+| :--- | :--- | :--- |
+| Windows x64 | `llamabay-<version>-x86_64-pc-windows-msvc.zip` | `llamabay.exe`, license & docs |
+| macOS (Apple Silicon) | `llamabay-<version>-aarch64-apple-darwin.tar.gz` | `LlamaBay.app`, license & docs |
+| Linux x64 | `llamabay-<version>-x86_64-unknown-linux-gnu.tar.gz` | `llamabay`, `llamabay.desktop`, license & docs |
+| Checksums | `SHA256SUMS.txt` | SHA-256 digests for all release archives |
+
+> **Code Signing Note (v0.1.0):** Initial release builds are **unsigned and not notarized**.
+> - **macOS:** After extracting `LlamaBay.app`, clear the quarantine attribute if Gatekeeper blocks launch: `xattr -dr com.apple.quarantine LlamaBay.app` (or right-click → *Open*).
+> - **Windows:** SmartScreen may warn about an unrecognized publisher; select *More info → Run anyway* after verifying `SHA256SUMS.txt`.
+
+---
+
+## Quick Start
+
+1. **Have `llama.cpp` installed:** Make sure `llama` (unified CLI) or `llama-server` is in your `PATH`, or keep its path handy.
+2. **Open LlamaBay & pick a model:** LlamaBay detects your local binary and reads its `--help` output automatically. Choose a local `.gguf` file (if a matching `*mmproj*.gguf` vision projector sits in the same folder, LlamaBay offers one-click pairing) and adjust common settings such as Context Size, GPU Layers, or Port.
+3. **Start the server:** Press **Start** (`F5`). Once `/health` reports ready, click **Open WebUI** or copy the OpenAI (`/v1`) / Anthropic Messages base URLs from the bottom drawer.
+
+---
+
+## Supported Platforms & Tested `llama.cpp` Versions
+
+| Platform | Support | Notes |
+| :--- | :--- | :--- |
+| Windows 10/11 (x64) | Prebuilt binary & source | Native DirectX rendering; Win32 Job Object process cleanup |
+| macOS 13+ (Apple Silicon) | Prebuilt `.app` & source | Native Metal / CoreText rendering; macOS Intel supported via source build |
+| Linux (x64) | Prebuilt binary & source | Wayland / X11 + Vulkan (or Mesa); requires standard system libraries (`libxcb`, `libxkbcommon`, `libvulkan`, `libfontconfig`) |
+
+**Tested `llama.cpp` targets:**
+- Unified `llama` CLI (`llama serve`, tested with `b13499`)
+- Standalone `llama-server` (including legacy flags such as `--mmap`, `--mlock`, `--model-draft`)
+- Compatible forks (such as `ik_llama.cpp`) that follow `llama.cpp`'s standard `--help` formatting
 
 ---
 
 ## Key Features
 
-- **Self-Introspecting `--help` Engine (Never Goes Stale)**
-  - Automatically detects unified `llama` (`serve` / `server`), standalone `llama-server`, or custom forks (`ik_llama`).
-  - Parses `--help` at runtime to discover every flag, multi-line `allowed values`, negatable tristate switches (`--kv-offload` / `--no-kv-offload`), defaults, and `LLAMA_ARG_*` env vars.
-  - Layers a curated overlay on top of the ~40 most-used flags (frequency-ordered groups, sliders, file pickers, dependency visibility, secret protection) while surfacing all 200+ remaining flags automatically.
-  - **Upgrade Flag Diff**: warns you when a saved state or preset contains flags removed in a newer `llama.cpp` build, with one-click *Move to Extra Args* or *Remove*.
-- **Zero-Dependency GGUF Header Reader & `mmproj` Auto-Pairing**
-  - Reads GGUF v2/v3 metadata headers in milliseconds (stream-skipping large tokenizer arrays) to display architecture, quantization, layer count, context length, MoE experts, and file size.
-  - Automatically detects sibling `*mmproj*.gguf` vision projectors and offers one-click pairing.
-- **Clean Cross-Platform Process Supervision**
-  - **Windows**: `CREATE_NO_WINDOW` + Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
-  - **Linux / macOS**: dedicated process group (`setsid` + `killpg`) + Linux `PR_SET_PDEATHSIG` — never leaves orphaned `llama-server` processes holding VRAM.
-  - Live ANSI-stripped log drawer, `/health` polling, Bash & PowerShell command preview, and ready-to-copy OpenAI (`/v1`), Anthropic Messages, and `curl` snippets.
-- **Safe by Default & Internationalized**
-  - Secret parameters (`--api-key`, `--hf-token`, `--connect-code`) are **never** written to `state.json` or exported presets.
-  - Pre-launch validation for paths, TCP port conflicts, JSON fields, speculative draft dependencies, and public-bind/privileged-tool warnings.
-  - Built-in **English** and **简体中文** hot-swappable locales (`rust-i18n`, baked into the single binary).
+- **Dynamic `--help` Introspection & Curated Labels**
+  - Builds the parameter form directly from your local binary's `--help` output, reducing maintenance overhead as upstream flags evolve.
+  - Combines ~160 curated English/Chinese parameter labels with clean fallback rendering (`--flag` + concise `--help` summary) for niche or fork-specific flags, plus an **Upgrade Flag Diff** banner when saved presets contain flags removed in a newer binary.
+- **Fast GGUF Header Inspection & `mmproj` Detection**
+  - Reads GGUF v2/v3 metadata headers asynchronously (skipping large tokenizer arrays) to show architecture, quantization, layers, context length, MoE experts, and file size.
+  - Finds sibling `*mmproj*.gguf` vision projectors by filename first before falling back to lightweight header checks.
+- **Responsive Async Architecture & Immutable Launch Plans**
+  - Subprocess probing (10s timeout + cancel), GPU device enumeration (`--list-devices`), GGUF inspection, validation, debounced auto-save, and server shutdown all run off the GUI thread.
+  - Every launch builds an immutable `LaunchPlan` snapshot, ensuring command preview, pre-launch validation, launched argv, and live API endpoints stay consistent even if you edit fields while a server is running.
+- **Cross-Platform Process Supervision & Live Logs**
+  - Manages server lifecycle states (`Stopped → Starting → Loading → Ready / Unhealthy → Stopping`) with `/health` polling and virtualized 5,000-line ANSI-stripped logs.
+  - Cleans up child processes on exit via Win32 Job Objects on Windows and dedicated process groups (`setsid` + `killpg`, plus Linux `PR_SET_PDEATHSIG`) on Unix.
+- **Safe Secret Handling & Bilingual UI**
+  - Secret values (`--api-key`, `--hf-token`, `-hft`, `--connect-code`) are stripped before saving `state.json` or exporting presets — including when passed inside Extra CLI Arguments — and masked in command previews and default copy (with an explicit option to copy the full command).
+  - Prompts for confirmation before probing an unfamiliar executable specified inside an imported preset.
+  - Hot-swappable **English** and **简体中文** interface baked into the executable.
 
 ---
 
-## Building from Source
+## Configuration Directory & FAQ
 
-### Prerequisites
+By default, LlamaBay stores `state.json` (and corrupt-file backups) in your OS configuration directory:
 
-- Rust `1.100+` (`edition = "2024"`)
-- **Ubuntu 24.04 / Debian Linux** minimal graphics dev libraries (no GTK3 or WebKit required):
+- **Linux:** `~/.config/llamabay/` (or `$XDG_CONFIG_HOME/llamabay/`)
+- **macOS:** `~/Library/Application Support/io.github.Mothanburg.llamabay/`
+- **Windows:** `%APPDATA%\Mothanburg\llamabay\config\`
 
-```bash
-sudo apt update && sudo apt install -y \
-  build-essential clang pkg-config \
-  libfontconfig-dev libfreetype-dev \
-  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
-  libvulkan-dev libvulkan1 mesa-vulkan-drivers \
-  libssl-dev libzstd-dev
-```
+You can override this location with `--state-dir <DIR>` or the `LLAMABAY_STATE_DIR` environment variable (useful for portable setups or multiple instances).
 
-- **macOS**: Xcode Command Line Tools (`Metal` + `CoreText`, no extra packages).
-- **Windows**: Visual Studio Build Tools (`MSVC` + `DirectX`, no extra packages).
+### Frequently Asked Questions
 
-### Build & Run
+- **What happens if `state.json` becomes corrupted?**
+  LlamaBay backs up the unreadable file to `state.json.corrupt.<timestamp>` in the same directory instead of overwriting it, starts with clean defaults, and shows a warning banner.
+- **Why doesn't LlamaBay bundle `llama.cpp` or a built-in chat UI?**
+  `llama.cpp` releases frequently with hardware-specific builds (CUDA, Vulkan, ROCm, Metal, SYCL) and already ships a capable built-in WebUI. Keeping LlamaBay decoupled lets you update `llama.cpp` independently and use any OpenAI/Anthropic client you prefer.
+- **Which shared libraries are needed on Linux?**
+  LlamaBay links dynamically against standard desktop graphics and system libraries (`libxcb`, `libxkbcommon`, `libwayland-client`, `libvulkan`, `libfontconfig`, `libfreetype`). No GTK, Qt, Electron, or WebKit runtime is needed.
 
-```bash
-# Run core unit & integration tests (headless, zero GUI dependencies)
-cargo test -p llamabay-core
+---
 
-# Run GUI headless integration tests
-cargo test -p llamabay --features test-support
-
-# Build release single binary
-cargo build --release -p llamabay
-./target/release/llamabay
-```
+## CLI Options & Keyboard Shortcuts
 
 ### CLI Options
 
@@ -94,21 +111,58 @@ llamabay [OPTIONS]
 
 - `F5` — Start server
 - `Shift+F5` — Stop server
-- `Ctrl+F` / `Cmd+F` — Focus parameter search
+- `Ctrl+F` / `Cmd+F` — Focus parameter search (expands Advanced Parameters)
 - `Ctrl+L` / `Cmd+L` — Clear logs
-- `Ctrl+Shift+C` / `Cmd+Shift+C` — Copy generated command
+- `Ctrl+Shift+C` / `Cmd+Shift+C` — Copy command preview (redacted)
 
 ---
 
-## Roadmap (Phase 2 — v0.2)
+## Building from Source & Contributing
 
-- Native Router Mode (`--models-preset models.ini`) bidirectional visual editor (zero lock-in, directly edits standard `llama-server` INI files)
-- Interactive multi-GPU device selector & `--tensor-split` helper
-- Optional minimize-to-system-tray background mode
-- Prebuilt 3-OS GitHub Release single binaries (Windows x64, macOS arm64/x64, Linux x64) with `SHA256SUMS`
+### Prerequisites
+
+- Rust `1.100+` (`edition = "2024"`)
+- **Ubuntu 24.04 / Debian Linux:**
+
+```bash
+sudo apt update && sudo apt install -y \
+  build-essential clang pkg-config \
+  libfontconfig-dev libfreetype-dev \
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+  libvulkan-dev libvulkan1 mesa-vulkan-drivers \
+  libssl-dev libzstd-dev
+```
+
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+- **Windows:** Visual Studio Build Tools with the C++ desktop workload (MSVC).
+
+### Build & Test
+
+```bash
+# Core domain tests (headless, no GUI dependencies)
+cargo test -p llamabay-core
+
+# GUI headless integration tests
+cargo test -p llamabay --features test-support
+
+# Release build
+cargo build --release -p llamabay
+./target/release/llamabay
+```
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+
+---
+
+## Roadmap (v0.2)
+
+- Native Router Mode (`--models-preset models.ini`) bidirectional comment-preserving visual editor
+- Interactive multi-GPU device selector and `--tensor-split` ratio helper
+- Optional minimize-to-system-tray background mode and custom application icons
 
 ---
 
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Third-party dependency and icon attributions are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).

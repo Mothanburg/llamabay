@@ -542,4 +542,131 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[gpui_kit::test]
+    async fn foreign_preset_corrupt_state_backup_and_focus_search(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use super::app::FocusSearch;
+        use llamabay_core::state::StateLoadOutcome;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            i18n::set_locale("en");
+        });
+
+        let root =
+            std::env::temp_dir().join(format!("llamabay-ui-test-m1c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state_dir = root.join("state");
+
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            LlamaBayApp::new_with_help_fixture(state_dir, FIXTURE_B13499, window, cx)
+        });
+        vcx.run_until_parked();
+
+        // 1. Foreign executable detection and keeping current executable on apply_preset(..., false)
+        let mut preset_params = std::collections::BTreeMap::new();
+        preset_params.insert("--ctx-size".into(), ParamValue::Text("16384".into()));
+
+        let same_empty_preset = PresetFile {
+            format: PRESET_FORMAT.to_string(),
+            version: STATE_SCHEMA_VERSION,
+            name: "NoExe".to_string(),
+            launcher: LauncherConfig::default(),
+            params: preset_params.clone(),
+        };
+
+        let foreign_exe = if cfg!(windows) {
+            "C:\\Windows\\System32\\cmd.exe"
+        } else {
+            "/bin/sh"
+        };
+        let foreign_preset = PresetFile {
+            format: PRESET_FORMAT.to_string(),
+            version: STATE_SCHEMA_VERSION,
+            name: "ForeignExe".to_string(),
+            launcher: LauncherConfig {
+                executable: foreign_exe.to_string(),
+                subcommand_override: None,
+                working_dir: String::new(),
+                extra_args: String::new(),
+            },
+            params: preset_params,
+        };
+
+        vcx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                let original_exe = app.editor.app_state.launcher.executable.clone();
+                assert!(!app.preset_has_foreign_executable(&same_empty_preset));
+                assert!(app.preset_has_foreign_executable(&foreign_preset));
+
+                // Applying params without permitting executable switch keeps the original binary.
+                app.apply_preset(foreign_preset.clone(), false, window, cx);
+                assert_eq!(app.editor.app_state.launcher.executable, original_exe);
+                assert_eq!(app.get_param_text("--ctx-size"), "16384");
+
+                // 2. FocusSearch action auto-expands the Advanced Parameters section.
+                assert!(!app.view.advanced_params_expanded);
+                app.focus_handle.focus(window, cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            window.dispatch_action(Box::new(FocusSearch), cx);
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|_, cx| {
+            view.read_with(cx, |app, _| {
+                assert!(app.view.advanced_params_expanded);
+            });
+        });
+
+        // 3. Corrupt state.json is backed up intact and LlamaBayApp::new mounts cleanly with notice
+        let corrupt_dir = root.join("corrupt-state");
+        std::fs::create_dir_all(&corrupt_dir).unwrap();
+        let corrupt_raw = "{not-valid-json";
+        std::fs::write(corrupt_dir.join("state.json"), corrupt_raw).unwrap();
+
+        let outcome = AppState::load_from_dir_with_backup(&corrupt_dir).unwrap();
+        let (mut recovered_state, backup_path) = match outcome {
+            StateLoadOutcome::CorruptBackedUp {
+                state, backup_path, ..
+            } => (state, backup_path),
+            other => panic!("expected CorruptBackedUp, got {other:?}"),
+        };
+        assert!(backup_path.is_file());
+        assert_eq!(std::fs::read_to_string(&backup_path).unwrap(), corrupt_raw);
+        // Point to a nonexistent executable so the background probe completes immediately.
+        recovered_state.launcher.executable = root.join("missing-llama").display().to_string();
+
+        let corrupt_dir_for_win = corrupt_dir.clone();
+        let open_task = cx.update(|cx| {
+            use gpui_kit::AppContext as _;
+            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
+                cx.new(|cx| {
+                    LlamaBayApp::new(
+                        corrupt_dir_for_win,
+                        recovered_state,
+                        None,
+                        Some(backup_path),
+                        window,
+                        cx,
+                    )
+                })
+            })
+        });
+        cx.run_until_parked();
+        let (_win_handle, corrupt_view) = open_task.await.unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            corrupt_view.read_with(cx, |app, _| {
+                assert_eq!(app.editor.state_dir, corrupt_dir);
+            });
+        });
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
