@@ -166,8 +166,35 @@ pub fn read_gguf_summary(path: &Path) -> io::Result<GgufSummary> {
     })
 }
 
+/// Combined GGUF header summary and candidate sibling `mmproj` list produced in one background pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelInspection {
+    pub summary: Option<GgufSummary>,
+    pub sibling_mmproj: Vec<PathBuf>,
+}
+
+/// Inspect a local GGUF model file and search for sibling `mmproj` projectors.
+pub fn inspect_model_file(model_path: &Path) -> ModelInspection {
+    if !model_path.is_file() {
+        return ModelInspection::default();
+    }
+    let summary = read_gguf_summary(model_path).ok();
+    let sibling_mmproj = find_sibling_mmproj(model_path);
+    ModelInspection {
+        summary,
+        sibling_mmproj,
+    }
+}
+
+const MAX_FALLBACK_HEADER_SCAN_FILES: usize = 8;
+
 /// Scan the directory of `model_path` for candidate sibling `mmproj` `.gguf` files,
 /// ordered with the best match first.
+///
+/// Uses a two-phase strategy to avoid reading every GGUF file in large or network-mounted
+/// directories: filename-matched candidates (`mmproj`, `projector`, `clip`) are inspected first,
+/// and header-only fallback scanning runs only when no filename matched and the directory holds
+/// at most 8 sibling `.gguf` files.
 pub fn find_sibling_mmproj(model_path: &Path) -> Vec<PathBuf> {
     let Some(dir) = model_path.parent() else {
         return Vec::new();
@@ -182,7 +209,8 @@ pub fn find_sibling_mmproj(model_path: &Path) -> Vec<PathBuf> {
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let mut scored: Vec<(usize, PathBuf)> = Vec::new();
+    let mut name_candidates: Vec<(String, PathBuf)> = Vec::new();
+    let mut other_gguf: Vec<(String, PathBuf)> = Vec::new();
 
     for entry in entries.flatten() {
         let path = entry.path();
@@ -203,16 +231,34 @@ pub fn find_sibling_mmproj(model_path: &Path) -> Vec<PathBuf> {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        let name_matches = fname.contains("mmproj");
-        let header_matches = read_gguf_summary(&path).is_ok_and(|s| s.is_mmproj);
+        if fname.contains("mmproj") || fname.contains("projector") || fname.contains("clip") {
+            name_candidates.push((fname, path));
+        } else {
+            other_gguf.push((fname, path));
+        }
+    }
 
-        if !name_matches && !header_matches {
+    let mut scored: Vec<(usize, PathBuf)> = Vec::new();
+
+    for (fname, path) in &name_candidates {
+        let header_matches = read_gguf_summary(path).is_ok_and(|s| s.is_mmproj);
+        let strict_mmproj = fname.contains("mmproj");
+        if !strict_mmproj && !header_matches {
             continue;
         }
+        let shared_prefix = common_prefix_len(&model_stem, fname);
+        let bonus =
+            (if header_matches { 1000 } else { 0 }) + (if strict_mmproj { 500 } else { 250 });
+        scored.push((bonus + shared_prefix, path.clone()));
+    }
 
-        let shared_prefix = common_prefix_len(&model_stem, &fname);
-        let bonus = (if header_matches { 1000 } else { 0 }) + (if name_matches { 500 } else { 0 });
-        scored.push((bonus + shared_prefix, path));
+    if scored.is_empty() && other_gguf.len() <= MAX_FALLBACK_HEADER_SCAN_FILES {
+        for (fname, path) in &other_gguf {
+            if read_gguf_summary(path).is_ok_and(|s| s.is_mmproj) {
+                let shared_prefix = common_prefix_len(&model_stem, fname);
+                scored.push((1000 + shared_prefix, path.clone()));
+            }
+        }
     }
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));

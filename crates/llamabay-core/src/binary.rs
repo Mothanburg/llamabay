@@ -1,10 +1,17 @@
 //! Binary auto-detection, mode identification, version probing, and device discovery.
 
 use std::env;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+/// Default timeout for external `--help`, `--version`, and `--list-devices` probes.
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How the selected llama.cpp executable is invoked to launch the HTTP server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +67,8 @@ pub struct DeviceInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeError {
     pub message: String,
+    pub is_timeout: bool,
+    pub is_cancelled: bool,
 }
 
 impl std::fmt::Display for ProbeError {
@@ -74,6 +83,28 @@ impl ProbeError {
     fn new(msg: impl Into<String>) -> Self {
         Self {
             message: msg.into(),
+            is_timeout: false,
+            is_cancelled: false,
+        }
+    }
+
+    fn timeout(executable: &Path, timeout: Duration) -> Self {
+        Self {
+            message: format!(
+                "timed out after {}s probing {}",
+                timeout.as_secs().max(1),
+                executable.display()
+            ),
+            is_timeout: true,
+            is_cancelled: false,
+        }
+    }
+
+    fn cancelled() -> Self {
+        Self {
+            message: "binary probe cancelled".to_string(),
+            is_timeout: false,
+            is_cancelled: true,
         }
     }
 }
@@ -116,9 +147,20 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
 
 /// Attempt to detect a default `llama` or `llama-server` binary on `PATH`.
 pub fn detect_default_binary() -> Option<(BinaryInfo, String)> {
+    detect_default_binary_with_options(DEFAULT_PROBE_TIMEOUT, None)
+}
+
+/// Attempt to detect a default `llama` or `llama-server` binary on `PATH` with timeout & cancellation.
+pub fn detect_default_binary_with_options(
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Option<(BinaryInfo, String)> {
     for name in ["llama", "llama-server"] {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            return None;
+        }
         if let Some(path) = find_in_path(name)
-            && let Ok(probed) = probe_binary(&path, None)
+            && let Ok(probed) = probe_binary_with_options(&path, None, timeout, cancel)
         {
             return Some(probed);
         }
@@ -131,6 +173,19 @@ pub fn probe_binary(
     executable: &Path,
     subcommand_override: Option<&str>,
 ) -> Result<(BinaryInfo, String), ProbeError> {
+    probe_binary_with_options(executable, subcommand_override, DEFAULT_PROBE_TIMEOUT, None)
+}
+
+/// Probe a binary with explicit timeout and optional cancellation flag.
+pub fn probe_binary_with_options(
+    executable: &Path,
+    subcommand_override: Option<&str>,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<(BinaryInfo, String), ProbeError> {
+    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return Err(ProbeError::cancelled());
+    }
     if !executable.is_file() {
         return Err(ProbeError::new(format!(
             "executable not found: {}",
@@ -141,20 +196,27 @@ pub fn probe_binary(
     let (mode, help_text) = if let Some(override_sub) = subcommand_override {
         let trimmed = override_sub.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
-            let out = run_capture(executable, &["--help"])?;
+            let out = run_capture_with_options(executable, &["--help"], timeout, cancel)?;
             (BinaryMode::Standalone, out)
         } else {
-            let out = run_capture(executable, &[trimmed, "--help"])?;
+            let out = run_capture_with_options(executable, &[trimmed, "--help"], timeout, cancel)?;
             (BinaryMode::UnifiedSubcommand(trimmed.to_string()), out)
         }
     } else {
-        detect_mode_and_help(executable)?
+        detect_mode_and_help(executable, timeout, cancel)?
     };
 
-    let version_raw = run_capture(executable, &["--version"])
-        .or_else(|_| match &mode {
-            BinaryMode::UnifiedSubcommand(sub) => run_capture(executable, &[sub, "--version"]),
-            BinaryMode::Standalone => Ok(String::new()),
+    let version_raw = run_capture_with_options(executable, &["--version"], timeout, cancel)
+        .or_else(|err| {
+            if err.is_cancelled || err.is_timeout {
+                return Err(err);
+            }
+            match &mode {
+                BinaryMode::UnifiedSubcommand(sub) => {
+                    run_capture_with_options(executable, &[sub, "--version"], timeout, cancel)
+                }
+                BinaryMode::Standalone => Ok(String::new()),
+            }
         })
         .unwrap_or_default();
 
@@ -168,7 +230,11 @@ pub fn probe_binary(
     Ok((info, help_text))
 }
 
-fn detect_mode_and_help(executable: &Path) -> Result<(BinaryMode, String), ProbeError> {
+fn detect_mode_and_help(
+    executable: &Path,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<(BinaryMode, String), ProbeError> {
     let stem = executable
         .file_stem()
         .and_then(|s| s.to_str())
@@ -177,28 +243,36 @@ fn detect_mode_and_help(executable: &Path) -> Result<(BinaryMode, String), Probe
 
     let prefer_unified = stem == "llama";
 
+    let try_sub = |sub: &str| -> Result<Option<(BinaryMode, String)>, ProbeError> {
+        match run_capture_with_options(executable, &[sub, "--help"], timeout, cancel) {
+            Ok(out) if looks_like_server_help(&out) => {
+                Ok(Some((BinaryMode::UnifiedSubcommand(sub.to_string()), out)))
+            }
+            Ok(_) => Ok(None),
+            Err(err) if err.is_cancelled || err.is_timeout => Err(err),
+            Err(_) => Ok(None),
+        }
+    };
+
     if prefer_unified {
         for sub in ["serve", "server"] {
-            if let Ok(out) = run_capture(executable, &[sub, "--help"])
-                && looks_like_server_help(&out)
-            {
-                return Ok((BinaryMode::UnifiedSubcommand(sub.to_string()), out));
+            if let Some(found) = try_sub(sub)? {
+                return Ok(found);
             }
         }
     }
 
-    if let Ok(out) = run_capture(executable, &["--help"])
-        && looks_like_server_help(&out)
-    {
-        return Ok((BinaryMode::Standalone, out));
+    match run_capture_with_options(executable, &["--help"], timeout, cancel) {
+        Ok(out) if looks_like_server_help(&out) => return Ok((BinaryMode::Standalone, out)),
+        Ok(_) => {}
+        Err(err) if err.is_cancelled || err.is_timeout => return Err(err),
+        Err(_) => {}
     }
 
     if !prefer_unified {
         for sub in ["serve", "server"] {
-            if let Ok(out) = run_capture(executable, &[sub, "--help"])
-                && looks_like_server_help(&out)
-            {
-                return Ok((BinaryMode::UnifiedSubcommand(sub.to_string()), out));
+            if let Some(found) = try_sub(sub)? {
+                return Ok(found);
             }
         }
     }
@@ -220,21 +294,103 @@ pub fn looks_like_server_help(text: &str) -> bool {
             || text.contains("--webui"))
 }
 
-fn run_capture(executable: &Path, args: &[&str]) -> Result<String, ProbeError> {
+fn run_capture_with_options(
+    executable: &Path,
+    args: &[&str],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, ProbeError> {
+    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return Err(ProbeError::cancelled());
+    }
+
     let mut cmd = Command::new(executable);
-    cmd.args(args);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Safety: setsid is async-signal-safe and ensures timeout/cancel kills grandchildren too.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
 
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| ProbeError::new(format!("failed to spawn {}: {e}", executable.display())))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let kill_probe_child = |child: &mut std::process::Child| {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+            kill_probe_child(&mut child);
+            return Err(ProbeError::cancelled());
+        }
+
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {}
+            Err(e) => {
+                kill_probe_child(&mut child);
+                return Err(ProbeError::new(format!(
+                    "failed while waiting for {}: {e}",
+                    executable.display()
+                )));
+            }
+        }
+
+        if Instant::now() >= deadline {
+            kill_probe_child(&mut child);
+            return Err(ProbeError::timeout(executable, timeout));
+        }
+
+        thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout_bytes = stdout_thread.join().unwrap_or_default();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     let combined = if stdout.trim().is_empty() {
         stderr.into_owned()
     } else if stderr.trim().is_empty() {
@@ -243,12 +399,12 @@ fn run_capture(executable: &Path, args: &[&str]) -> Result<String, ProbeError> {
         format!("{stdout}\n{stderr}")
     };
 
-    if !output.status.success() && combined.trim().is_empty() {
+    if !status.success() && combined.trim().is_empty() {
         return Err(ProbeError::new(format!(
             "{} {:?} exited with {}",
             executable.display(),
             args,
-            output.status
+            status
         )));
     }
     Ok(combined)
@@ -273,11 +429,20 @@ pub fn summarize_version(raw: &str) -> String {
 
 /// Run `--list-devices` on the probed binary and parse available compute devices.
 pub fn probe_devices(binary: &BinaryInfo) -> Result<Vec<DeviceInfo>, ProbeError> {
+    probe_devices_with_options(binary, DEFAULT_PROBE_TIMEOUT, None)
+}
+
+/// Run `--list-devices` on the probed binary with explicit timeout and cancellation support.
+pub fn probe_devices_with_options(
+    binary: &BinaryInfo,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<DeviceInfo>, ProbeError> {
     let args: Vec<&str> = match &binary.mode {
         BinaryMode::UnifiedSubcommand(sub) => vec![sub.as_str(), "--list-devices"],
         BinaryMode::Standalone => vec!["--list-devices"],
     };
-    let output = run_capture(&binary.executable, &args)?;
+    let output = run_capture_with_options(&binary.executable, &args, timeout, cancel)?;
     Ok(parse_devices_output(&output))
 }
 

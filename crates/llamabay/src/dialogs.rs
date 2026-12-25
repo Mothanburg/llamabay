@@ -1,8 +1,9 @@
-//! Modal dialogs for Presets, JSON/Multiline editing, MultiSelect flags, Flag Diff inspection,
-//! and `--list-devices` selection.
+//! Modal dialogs for Presets (with foreign executable confirmation), JSON/Multiline editing,
+//! MultiSelect flags, Flag Diff inspection, and async `--list-devices` selection.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,20 +12,28 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, div, px};
-use llamabay_core::binary::probe_devices;
+use llamabay_core::binary::{DEFAULT_PROBE_TIMEOUT, DeviceInfo, probe_devices_with_options};
 use llamabay_core::catalog::{ParamSpec, ParamValue};
 use llamabay_core::i18n;
 use llamabay_core::overlay::WidgetKind;
 use llamabay_core::state::PresetFile;
 
 use crate::app::LlamaBayApp;
+use crate::async_ops::spawn_blocking_thread;
+
+struct DevicesDialogState {
+    loading: bool,
+    devices: Vec<DeviceInfo>,
+    error: Option<String>,
+}
 
 impl LlamaBayApp {
     pub(crate) fn open_save_preset_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let presets_dir = self.state_dir.join("presets");
+        let presets_dir = self.editor.state_dir.join("presets");
         let _ = std::fs::create_dir_all(&presets_dir);
         let rx = cx.prompt_for_new_path(&presets_dir, Some("preset.json"));
         cx.spawn_in(window, async move |this, cx| {
@@ -37,11 +46,11 @@ impl LlamaBayApp {
                         .to_string();
                     let preset = PresetFile::new(
                         name,
-                        app.app_state.launcher.clone(),
-                        &app.app_state.params,
-                        &app.catalog,
+                        app.editor.app_state.launcher.clone(),
+                        &app.editor.app_state.params,
+                        &app.editor.catalog,
                     );
-                    match preset.save(&path, &app.catalog) {
+                    match preset.save(&path, &app.editor.catalog) {
                         Ok(()) => {
                             let p = path.display().to_string();
                             window.push_notification(
@@ -75,28 +84,117 @@ impl LlamaBayApp {
             i18n::tr("header.load_preset"),
             window,
             cx,
-            |app, path, window, cx| match app.apply_preset_from_path(&path, window, cx) {
-                Ok(()) => {
-                    let p = path.display().to_string();
-                    window.push_notification(
-                        Notification::success(i18n::tr_fmt(
-                            "dialog.preset_loaded",
-                            &[("path", &p)],
-                        )),
-                        cx,
-                    );
+            |app, path, window, cx| match PresetFile::load(&path) {
+                Ok(preset) => {
+                    if app.preset_has_foreign_executable(&preset) {
+                        app.open_foreign_binary_confirm_dialog(path, preset, window, cx);
+                    } else {
+                        app.apply_preset(preset, true, window, cx);
+                        let p = path.display().to_string();
+                        window.push_notification(
+                            Notification::success(i18n::tr_fmt(
+                                "dialog.preset_loaded",
+                                &[("path", &p)],
+                            )),
+                            cx,
+                        );
+                    }
                 }
                 Err(err) => {
+                    let e = err.to_string();
                     window.push_notification(
-                        Notification::error(i18n::tr_fmt(
-                            "dialog.preset_error",
-                            &[("error", &err)],
-                        )),
+                        Notification::error(i18n::tr_fmt("dialog.preset_error", &[("error", &e)])),
                         cx,
                     );
                 }
             },
         );
+    }
+
+    pub(crate) fn open_foreign_binary_confirm_dialog(
+        &mut self,
+        path: PathBuf,
+        preset: PresetFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let exe_display = preset.launcher.executable.trim().to_string();
+        let body_text = i18n::tr_fmt("dialog.foreign_binary_body", &[("path", &exe_display)]);
+        let app_weak = cx.entity().downgrade();
+
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let preset_switch = preset.clone();
+            let preset_keep = preset.clone();
+            let path_switch = path.display().to_string();
+            let path_keep = path.display().to_string();
+            let weak_switch = app_weak.clone();
+            let weak_keep = app_weak.clone();
+
+            let body = v_flex().w_full().gap_2().child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().foreground)
+                    .child(body_text.clone()),
+            );
+
+            let footer = h_flex()
+                .w_full()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("dlg-fb-cancel")
+                        .ghost()
+                        .small()
+                        .label(i18n::tr("dialog.cancel"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("dlg-fb-keep")
+                        .small()
+                        .label(i18n::tr("dialog.foreign_binary_keep_current"))
+                        .on_click(move |_, window, cx| {
+                            if let Some(app) = weak_keep.upgrade() {
+                                app.update(cx, |a, cx| {
+                                    a.apply_preset(preset_keep.clone(), false, window, cx);
+                                });
+                            }
+                            window.push_notification(
+                                Notification::success(i18n::tr_fmt(
+                                    "dialog.preset_loaded",
+                                    &[("path", &path_keep)],
+                                )),
+                                cx,
+                            );
+                            window.close_dialog(cx);
+                        }),
+                )
+                .child(
+                    Button::new("dlg-fb-switch")
+                        .primary()
+                        .small()
+                        .label(i18n::tr("dialog.foreign_binary_switch"))
+                        .on_click(move |_, window, cx| {
+                            if let Some(app) = weak_switch.upgrade() {
+                                app.update(cx, |a, cx| {
+                                    a.apply_preset(preset_switch.clone(), true, window, cx);
+                                });
+                            }
+                            window.push_notification(
+                                Notification::success(i18n::tr_fmt(
+                                    "dialog.preset_loaded",
+                                    &[("path", &path_switch)],
+                                )),
+                                cx,
+                            );
+                            window.close_dialog(cx);
+                        }),
+                );
+
+            dialog
+                .title(i18n::tr("dialog.foreign_binary_title"))
+                .child(body)
+                .footer(footer)
+        });
     }
 
     pub(crate) fn open_text_editor_dialog(
@@ -110,7 +208,6 @@ impl LlamaBayApp {
         let title = format!("{} ({})", spec.title(), flag);
         let initial = self.get_param_text(&flag);
 
-        // Create persistent TextareaState BEFORE opening dialog (per gpui-kit WindowExt contract).
         let textarea_state = cx.new(|cx| {
             let mut s = TextareaState::new(window, cx);
             if !initial.is_empty() {
@@ -304,7 +401,7 @@ impl LlamaBayApp {
     }
 
     pub(crate) fn open_flag_diff_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = self.flag_diff.unsupported.clone();
+        let items = self.editor.flag_diff.unsupported.clone();
         let app_weak = cx.entity().downgrade();
 
         window.open_dialog(cx, move |dialog, _window, cx| {
@@ -357,7 +454,7 @@ impl LlamaBayApp {
                         .label(i18n::tr("browser.flag_diff_remove"))
                         .on_click(move |_, window, cx| {
                             if let Some(app) = weak_clear.upgrade() {
-                                app.update(cx, |a, cx| a.clear_unsupported_flags(cx));
+                                app.update(cx, |a, cx| a.clear_unsupported_flags(window, cx));
                             }
                             window.close_dialog(cx);
                         }),
@@ -378,21 +475,20 @@ impl LlamaBayApp {
     }
 
     pub(crate) fn open_devices_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(binary) = self.binary_info.clone() else {
+        let Some(binary) = self.editor.binary_info.clone() else {
             window.push_notification(Notification::warning(i18n::tr("header.no_binary")), cx);
             return;
         };
 
-        let devices = match probe_devices(&binary) {
-            Ok(d) => {
-                self.cached_devices = d.clone();
-                d
-            }
-            Err(err) => {
-                window.push_notification(Notification::error(err.message), cx);
-                return;
-            }
-        };
+        self.editor.devices_gen = self.editor.devices_gen.wrapping_add(1);
+        let my_gen = self.editor.devices_gen;
+        self.view.is_probing_devices = true;
+
+        let dialog_state = cx.new(|_| DevicesDialogState {
+            loading: true,
+            devices: self.editor.cached_devices.clone(),
+            error: None,
+        });
 
         let current_devs: HashSet<String> = self
             .get_param_text("--device")
@@ -403,9 +499,60 @@ impl LlamaBayApp {
         let selected = Rc::new(RefCell::new(current_devs));
         let app_weak = cx.entity().downgrade();
 
+        let dialog_state_bg = dialog_state.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = spawn_blocking_thread(cx.background_executor(), move || {
+                probe_devices_with_options(&binary, DEFAULT_PROBE_TIMEOUT, None)
+                    .map_err(|e| e.message)
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.editor.devices_gen != my_gen {
+                    return;
+                }
+                app.view.is_probing_devices = false;
+                match res {
+                    Ok(devs) => {
+                        app.editor.cached_devices = devs.clone();
+                        dialog_state_bg.update(cx, |st, cx| {
+                            st.loading = false;
+                            st.devices = devs;
+                            st.error = None;
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        dialog_state_bg.update(cx, |st, cx| {
+                            st.loading = false;
+                            st.error = Some(err.clone());
+                            cx.notify();
+                        });
+                        window.push_notification(Notification::error(err), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+
         window.open_dialog(cx, move |dialog, _window, cx| {
+            let state = dialog_state.read(cx);
+            let loading = state.loading;
+            let devices = state.devices.clone();
+            let error = state.error.clone();
+
             let mut body = v_flex().w_full().gap_2().max_h(px(320.0));
-            if devices.is_empty() {
+            if loading {
+                body = body.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(i18n::tr("dialog.devices_loading")),
+                );
+            } else if let Some(err_msg) = error {
+                body = body.child(div().text_sm().text_color(cx.theme().danger).child(err_msg));
+            } else if devices.is_empty() {
                 body = body.child(
                     div()
                         .text_sm()
@@ -461,6 +608,7 @@ impl LlamaBayApp {
                     Button::new("dlg-dev-apply")
                         .primary()
                         .small()
+                        .disabled(loading || devices.is_empty())
                         .label(i18n::tr("dialog.devices_apply"))
                         .on_click(move |_, window, cx| {
                             let set = sel_apply.borrow();
@@ -477,6 +625,7 @@ impl LlamaBayApp {
                             if let Some(app) = weak_apply.upgrade() {
                                 app.update(cx, |a, cx| {
                                     let flag = a
+                                        .editor
                                         .catalog
                                         .resolve_flag("--device")
                                         .unwrap_or("--device")

@@ -2,13 +2,17 @@
 
 mod app;
 mod assets;
+mod async_ops;
 mod dialogs;
+mod editor_state;
 mod header;
 mod launcher_bar;
 mod log_drawer;
 mod param_browser;
 mod param_row;
+mod runtime_state;
 mod theme;
+mod view_state;
 
 use std::path::PathBuf;
 
@@ -17,7 +21,7 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use llamabay_core::i18n;
-use llamabay_core::state::{AppState, PresetFile, resolve_state_dir};
+use llamabay_core::state::{AppState, PresetFile, StateLoadOutcome, resolve_state_dir};
 
 use crate::app::{ClearLogs, CopyCommand, FocusSearch, LlamaBayApp, StartServer, StopServer};
 
@@ -128,7 +132,25 @@ fn main() {
     }
 
     let state_dir = resolve_state_dir(cli.state_dir.as_deref());
-    let initial_state = AppState::load_from_dir(&state_dir).unwrap_or_default();
+    let (initial_state, corrupt_backup_notice) =
+        match AppState::load_from_dir_with_backup(&state_dir) {
+            Ok(StateLoadOutcome::Missing(s) | StateLoadOutcome::Loaded(s)) => (s, None),
+            Ok(StateLoadOutcome::CorruptBackedUp {
+                state,
+                backup_path,
+                error,
+            }) => {
+                eprintln!(
+                    "warning: state.json was corrupt ({error}) and backed up to {}",
+                    backup_path.display()
+                );
+                (state, Some(backup_path))
+            }
+            Err(err) => {
+                eprintln!("warning: failed to read state.json: {err}");
+                (AppState::default(), None)
+            }
+        };
 
     let locale = cli
         .locale
@@ -166,6 +188,7 @@ fn main() {
             let state_dir_clone = state_dir.clone();
             let initial_state_clone = initial_state.clone();
             let preset_clone = startup_preset.clone();
+            let corrupt_notice_clone = corrupt_backup_notice.clone();
 
             gpui_kit::open_window(options, cx, move |window, cx| {
                 let entity = cx.new(|cx| {
@@ -173,16 +196,18 @@ fn main() {
                         state_dir_clone,
                         initial_state_clone,
                         preset_clone,
+                        corrupt_notice_clone,
                         window,
                         cx,
                     )
                 });
                 let weak = entity.downgrade();
-                window.on_window_should_close(cx, move |_, cx| {
+                window.on_window_should_close(cx, move |window, cx| {
                     if let Some(app) = weak.upgrade() {
-                        app.update(cx, |a, _| a.shutdown());
+                        app.update(cx, |a, cx| a.request_close(window, cx))
+                    } else {
+                        true
                     }
-                    true
                 });
                 entity
             })
@@ -231,7 +256,7 @@ mod tests {
         include_str!("../../llamabay-core/tests/fixtures/llama_server_help_b13499.txt");
 
     #[gpui_kit::test]
-    async fn app_mounts_searches_switches_locale_and_updates_command(
+    async fn app_mounts_searches_switches_locale_redacts_secrets_and_isolates_runtime_snapshot(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         cx.update(|cx| {
@@ -248,9 +273,10 @@ mod tests {
 
         vcx.update(|_, cx| {
             view.read_with(cx, |app, _| {
-                assert!(app.catalog.params.len() >= 210);
-                assert!(app.command_bash.contains("serve"));
-                assert!(app.command_bash.contains("--port 9931"));
+                assert!(app.editor.catalog.params.len() >= 210);
+                assert!(app.current_command_preview().contains("serve"));
+                assert!(app.current_command_preview().contains("--port 9931"));
+                assert!(!app.current_command_preview().contains("--ctx-size"));
             });
         });
 
@@ -258,7 +284,7 @@ mod tests {
         vcx.update(|window, cx| {
             view.update(cx, |app, cx| {
                 app.toggle_locale(window, cx);
-                assert_eq!(app.locale, "zh-CN");
+                assert_eq!(app.view.locale, "zh-CN");
                 assert_eq!(i18n::tr("header.start"), "启动");
                 assert_eq!(
                     app.search_input
@@ -300,8 +326,24 @@ mod tests {
                     window,
                     cx,
                 );
-                assert!(app.command_bash.contains("--ctx-size 32768"));
-                assert!(app.command_powershell.contains("--ctx-size 32768"));
+                assert!(app.current_command_preview().contains("--ctx-size 32768"));
+            });
+        });
+        vcx.run_until_parked();
+
+        // Secret masking in preview vs full command
+        vcx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.set_param_value(
+                    "--api-key",
+                    Some(ParamValue::Text("TOP-SECRET-99".into())),
+                    window,
+                    cx,
+                );
+                assert!(app.editor.draft_plan.has_secrets);
+                assert!(!app.current_command_preview().contains("TOP-SECRET-99"));
+                assert!(app.current_command_preview().contains("***"));
+                assert!(app.current_command_full().contains("TOP-SECRET-99"));
             });
         });
         vcx.run_until_parked();
@@ -311,7 +353,34 @@ mod tests {
             view.update(cx, |app, cx| {
                 app.set_model_path("/tmp/a.gg".into(), window, cx);
                 app.set_model_path("/tmp/a.ggu".into(), window, cx);
-                assert!(app.app_state.recent_models.is_empty());
+                assert!(app.editor.app_state.recent_models.is_empty());
+            });
+        });
+        vcx.run_until_parked();
+
+        // Running snapshot isolation: editing --port while Ready does not mutate live endpoint
+        vcx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.set_param_value("--port", Some(ParamValue::Text("10661".into())), window, cx);
+                app.runtime.active_plan = Some(app.editor.draft_plan.clone());
+                app.runtime.server_state = ServerState::Ready;
+                app.set_param_value("--port", Some(ParamValue::Text("19999".into())), window, cx);
+                assert_eq!(app.editor.draft_plan.endpoint.port, 19999);
+                assert_eq!(app.effective_endpoint().port, 10661);
+            });
+        });
+        vcx.run_until_parked();
+
+        // Duplicate start_server while active must be idempotent and keep logs intact
+        vcx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                app.runtime.logs.push("existing server output".into());
+                app.start_server(window, cx);
+                assert_eq!(app.runtime.server_state, ServerState::Ready);
+                assert_eq!(app.runtime.logs.len(), 1);
+                assert_eq!(app.runtime.logs[0], "existing server output");
+                app.runtime.server_state = ServerState::Stopped;
+                app.runtime.active_plan = None;
             });
         });
         vcx.run_until_parked();
@@ -319,7 +388,7 @@ mod tests {
         // Editing executable input invalidates cached binary_info and updates preview
         let exec_input = vcx.update(|_, cx| {
             view.read_with(cx, |app, _| {
-                assert!(app.binary_info.is_some());
+                assert!(app.editor.binary_info.is_some());
                 app.exec_input.clone()
             })
         });
@@ -331,31 +400,19 @@ mod tests {
         vcx.run_until_parked();
         vcx.update(|_, cx| {
             view.read_with(cx, |app, _| {
-                assert!(app.binary_info.is_none());
-                assert!(app.command_bash.starts_with("/bin/sh"));
+                assert!(app.editor.binary_info.is_none());
+                assert!(app.current_command_preview().starts_with("/bin/sh"));
             });
         });
-
-        // Duplicate start_server while active must be idempotent and keep logs intact
-        vcx.update(|window, cx| {
-            view.update(cx, |app, cx| {
-                app.server_state = ServerState::Running;
-                app.logs.push("existing server output".into());
-                app.start_server(window, cx);
-                assert_eq!(app.server_state, ServerState::Running);
-                assert_eq!(app.logs.len(), 1);
-                assert_eq!(app.logs[0], "existing server output");
-            });
-        });
-        vcx.run_until_parked();
     }
 
     #[cfg(unix)]
     #[gpui_kit::test]
-    async fn startup_preset_preserves_params_after_real_binary_probe(
+    async fn slow_probe_does_not_block_gui_and_preserves_startup_preset(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, Instant};
 
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -370,9 +427,10 @@ mod tests {
         let help_file = root.join("help.txt");
         std::fs::write(&help_file, FIXTURE_B13499).unwrap();
 
+        // Slow mock binary: sleeps 250ms before printing --help so we can verify GUI responsiveness
         let mock_bin = root.join("llama-server");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"version: 1.2.0-dev (build 13499)\"\nelse\n  cat \"{}\"\nfi\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"version: 1.2.0-dev (build 13499)\"\nelse\n  sleep 0.25\n  cat \"{}\"\nfi\n",
             help_file.display()
         );
         std::fs::write(&mock_bin, script).unwrap();
@@ -403,25 +461,52 @@ mod tests {
         let preset_path = root.join("preset.json");
         let state_dir = root.join("state");
 
+        let mount_start = Instant::now();
         let (view, vcx) = cx.add_window_view(|window, cx| {
             LlamaBayApp::new(
                 state_dir,
                 AppState::default(),
                 Some((preset_path, preset)),
+                None,
                 window,
                 cx,
             )
         });
         vcx.run_until_parked();
 
+        // Window mounted immediately without blocking on the 250ms subprocess probe!
+        assert!(mount_start.elapsed() < Duration::from_millis(200));
+
+        // While probe is still in-flight, GUI interaction (locale toggle) responds immediately!
+        vcx.update(|window, cx| {
+            view.update(cx, |app, cx| {
+                assert!(app.view.is_probing_binary);
+                app.toggle_locale(window, cx);
+                assert_eq!(app.view.locale, "zh-CN");
+            });
+        });
+
+        // Wait for background OS probe thread to complete while advancing GPUI's test timer.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            let done = vcx.update(|_, cx| view.read_with(cx, |app, _| !app.view.is_probing_binary));
+            if done || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            vcx.executor().advance_clock(Duration::from_millis(25));
+        }
+
         vcx.update(|_, cx| {
             view.read_with(cx, |app, _| {
-                assert!(app.binary_info.is_some());
+                assert!(!app.view.is_probing_binary);
+                assert!(app.editor.binary_info.is_some());
                 assert_eq!(app.get_param_text("--model"), "/tmp/example.gguf");
                 assert_eq!(app.get_param_text("--ctx-size"), "32768");
                 assert_eq!(app.get_param_text("--port"), "10661");
-                assert!(app.command_bash.contains("--port 10661"));
-                assert!(app.command_bash.contains("--ctx-size 32768"));
+                assert!(app.current_command_preview().contains("--port 10661"));
+                assert!(app.current_command_preview().contains("--ctx-size 32768"));
             });
         });
 

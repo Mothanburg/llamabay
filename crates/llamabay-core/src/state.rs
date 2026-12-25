@@ -4,11 +4,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{Catalog, ParamValue, ParamValues};
+
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 pub const PRESET_FORMAT: &str = "llamabay-preset";
@@ -37,6 +41,9 @@ pub struct AppState {
     pub launcher: LauncherConfig,
     #[serde(default)]
     pub params: ParamValues,
+    /// Unsupported parameters preserved until the user explicitly removes or moves them.
+    #[serde(default)]
+    pub preserved_unsupported: ParamValues,
     #[serde(default)]
     pub recent_models: Vec<String>,
     #[serde(default)]
@@ -67,6 +74,7 @@ impl Default for AppState {
             schema_version: STATE_SCHEMA_VERSION,
             launcher: LauncherConfig::default(),
             params: BTreeMap::new(),
+            preserved_unsupported: BTreeMap::new(),
             recent_models: Vec::new(),
             recent_mmproj: Vec::new(),
             recent_drafts: Vec::new(),
@@ -76,6 +84,18 @@ impl Default for AppState {
             known_flags_snapshot: Vec::new(),
         }
     }
+}
+
+/// Structured outcome when loading persisted application state with corrupt-file protection.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateLoadOutcome {
+    Missing(AppState),
+    Loaded(AppState),
+    CorruptBackedUp {
+        state: AppState,
+        backup_path: PathBuf,
+        error: String,
+    },
 }
 
 impl AppState {
@@ -90,25 +110,31 @@ impl AppState {
         list.truncate(MAX_RECENT_PATHS);
     }
 
-    /// Return a sanitized clone with all secret parameters (including `extra_args`) stripped before writing to disk.
+    /// Return a sanitized clone with all secret parameters (including `extra_args` and preserved flags)
+    /// stripped before writing to disk.
     pub fn sanitized(&self, catalog: &Catalog) -> Self {
         let mut copy = self.clone();
         copy.params = strip_secrets(&copy.params, catalog);
+        copy.preserved_unsupported = strip_secrets(&copy.preserved_unsupported, catalog);
         copy.launcher.extra_args =
             sanitize_extra_args(&copy.launcher.extra_args, catalog).unwrap_or_default();
         copy
     }
 
-    /// Save sanitized state atomically to `<state_dir>/state.json`.
+    /// Save sanitized state atomically to `<state_dir>/state.json` using a unique temp file.
     pub fn save_to_dir(&self, state_dir: &Path, catalog: &Catalog) -> io::Result<PathBuf> {
         fs::create_dir_all(state_dir)?;
         let target = state_dir.join("state.json");
-        let tmp = state_dir.join("state.json.tmp");
+        let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = state_dir.join(format!("state.json.{}.{}.tmp", std::process::id(), seq));
         let sanitized = self.sanitized(catalog);
         let json = serde_json::to_string_pretty(&sanitized)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         fs::write(&tmp, json)?;
-        fs::rename(&tmp, &target)?;
+        if let Err(err) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
         Ok(target)
     }
 
@@ -122,6 +148,36 @@ impl AppState {
         let state: AppState = serde_json::from_str(&raw)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         Ok(state)
+    }
+
+    /// Load state from `<state_dir>/state.json`, backing up any corrupt file instead of discarding it.
+    pub fn load_from_dir_with_backup(state_dir: &Path) -> io::Result<StateLoadOutcome> {
+        let target = state_dir.join("state.json");
+        if !target.is_file() {
+            return Ok(StateLoadOutcome::Missing(Self::default()));
+        }
+        let raw = fs::read_to_string(&target)?;
+        match serde_json::from_str::<AppState>(&raw) {
+            Ok(state) => Ok(StateLoadOutcome::Loaded(state)),
+            Err(err) => {
+                let ts = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let mut backup = state_dir.join(format!("state.json.corrupt.{ts}"));
+                let mut suffix = 1u32;
+                while backup.exists() {
+                    backup = state_dir.join(format!("state.json.corrupt.{ts}-{suffix}"));
+                    suffix += 1;
+                }
+                fs::rename(&target, &backup)?;
+                Ok(StateLoadOutcome::CorruptBackedUp {
+                    state: Self::default(),
+                    backup_path: backup,
+                    error: err.to_string(),
+                })
+            }
+        }
     }
 }
 
@@ -248,7 +304,8 @@ pub fn reconcile_with_catalog(
     )
 }
 
-fn is_secret_flag(flag: &str, catalog: &Catalog) -> bool {
+/// Returns `true` if `flag` is a sensitive secret flag (hardcoded or marked `secret` in catalog).
+pub fn is_secret_flag(flag: &str, catalog: &Catalog) -> bool {
     SECRET_FLAGS.contains(&flag) || catalog.get(flag).is_some_and(|spec| spec.secret)
 }
 

@@ -28,6 +28,8 @@ impl LlamaBayApp {
         let current_val = self.active_values().get(&flag).cloned();
 
         let has_error = self
+            .editor
+            .draft_plan
             .validation
             .errors
             .iter()

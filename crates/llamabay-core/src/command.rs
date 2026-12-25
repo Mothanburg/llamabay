@@ -154,7 +154,14 @@ fn append_param(
                 return Ok(());
             }
             let rendered = match value {
-                ParamValue::Text(s) => s.trim().to_string(),
+                ParamValue::Text(s) => {
+                    let trimmed = s.trim();
+                    if matches!(spec.widget, WidgetKind::File | WidgetKind::Directory) {
+                        expand_param_path_value(spec, trimmed)
+                    } else {
+                        trimmed.to_string()
+                    }
+                }
                 ParamValue::Bool(b) => b.to_string(),
                 ParamValue::List(v) => v.join(","),
             };
@@ -164,6 +171,24 @@ fn append_param(
             }
             Ok(())
         }
+    }
+}
+
+fn expand_param_path_value(spec: &ParamSpec, trimmed: &str) -> String {
+    let is_multi_file = matches!(spec.canonical_flag.as_str(), "--lora" | "--control-vector")
+        || spec.help.to_ascii_lowercase().contains("comma-separated");
+    if is_multi_file && trimmed.contains(',') {
+        trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|p| crate::validator::expand_tilde(p).display().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    } else {
+        crate::validator::expand_tilde(trimmed)
+            .display()
+            .to_string()
     }
 }
 
@@ -277,9 +302,61 @@ pub fn format_command_powershell(argv: &[String]) -> String {
     parts.join(" ")
 }
 
+/// Extract the last value assigned to any of `flag_names` in tokenized extra arguments
+/// (supporting both `--flag value` and `--flag=value`).
+pub fn extract_extra_flag_value(tokens: &[String], flag_names: &[&str]) -> Option<String> {
+    let mut found = None;
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = &tokens[i];
+        if tok.starts_with('-')
+            && let Some((flag_part, val_part)) = tok.split_once('=')
+            && flag_names.contains(&flag_part)
+        {
+            let trimmed = val_part.trim();
+            if !trimmed.is_empty() {
+                found = Some(trimmed.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if flag_names.contains(&tok.as_str()) {
+            if let Some(next) = tokens.get(i + 1) {
+                let trimmed = next.trim();
+                if !trimmed.is_empty() {
+                    found = Some(trimmed.to_string());
+                }
+            }
+            i = (i + 2).min(tokens.len());
+            continue;
+        }
+        i += 1;
+    }
+    found
+}
+
+/// Returns `true` if any of `flag_names` appears as a standalone switch in `tokens`.
+pub fn extra_has_flag(tokens: &[String], flag_names: &[&str]) -> bool {
+    tokens.iter().any(|t| flag_names.contains(&t.as_str()))
+}
+
 /// Derive `web_url`, `health_url`, OpenAI `/v1`, and Anthropic base URLs from current parameters.
 pub fn extract_endpoint_urls(values: &ParamValues, catalog: &Catalog) -> EndpointInfo {
-    let get_str = |flag: &str| -> Option<String> {
+    extract_endpoint_urls_with_extra(values, catalog, "")
+}
+
+/// Derive local HTTP endpoints considering both structured parameters and overrides in `extra_args`.
+pub fn extract_endpoint_urls_with_extra(
+    values: &ParamValues,
+    catalog: &Catalog,
+    extra_args: &str,
+) -> EndpointInfo {
+    let extra_tokens = split_extra_args(extra_args).unwrap_or_default();
+
+    let get_str = |flag: &str, aliases: &[&str]| -> Option<String> {
+        if let Some(overridden) = extract_extra_flag_value(&extra_tokens, aliases) {
+            return Some(overridden);
+        }
         let key = catalog.resolve_flag(flag).unwrap_or(flag);
         values
             .get(key)
@@ -288,7 +365,7 @@ pub fn extract_endpoint_urls(values: &ParamValues, catalog: &Catalog) -> Endpoin
             .filter(|s| !s.is_empty())
     };
 
-    let raw_host = get_str("--host").unwrap_or_else(|| "127.0.0.1".to_string());
+    let raw_host = get_str("--host", &["--host"]).unwrap_or_else(|| "127.0.0.1".to_string());
     let first_host = raw_host
         .split(',')
         .next()
@@ -303,14 +380,15 @@ pub fn extract_endpoint_urls(values: &ParamValues, catalog: &Catalog) -> Endpoin
         h => h.to_string(),
     };
 
-    let port = get_str("--port")
+    let port = get_str("--port", &["--port"])
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(9931);
 
-    let has_ssl = get_str("--ssl-key-file").is_some() && get_str("--ssl-cert-file").is_some();
+    let has_ssl = get_str("--ssl-key-file", &["--ssl-key-file"]).is_some()
+        && get_str("--ssl-cert-file", &["--ssl-cert-file"]).is_some();
     let scheme = if has_ssl { "https" } else { "http" }.to_string();
 
-    let prefix = get_str("--api-prefix")
+    let prefix = get_str("--api-prefix", &["--api-prefix"])
         .map(|p| {
             let trimmed = p.trim_end_matches('/');
             if trimmed.is_empty() {

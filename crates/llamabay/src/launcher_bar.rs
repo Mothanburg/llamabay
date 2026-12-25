@@ -19,7 +19,13 @@ impl LlamaBayApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mode_label = match self.app_state.launcher.subcommand_override.as_deref() {
+        let mode_label = match self
+            .editor
+            .app_state
+            .launcher
+            .subcommand_override
+            .as_deref()
+        {
             None => i18n::tr("launcher.mode_auto"),
             Some("none") | Some("") => i18n::tr("launcher.mode_standalone"),
             Some("serve") => i18n::tr("launcher.mode_serve"),
@@ -29,12 +35,12 @@ impl LlamaBayApp {
 
         let mmproj_empty = self.get_param_text("--mmproj").trim().is_empty();
         let suggested_mmproj = if mmproj_empty {
-            self.sibling_mmproj.first().cloned()
+            self.editor.sibling_mmproj.first().cloned()
         } else {
             None
         };
 
-        let recent_models = self.app_state.recent_models.clone();
+        let recent_models = self.editor.app_state.recent_models.clone();
 
         let mut card = v_flex()
             .w_full()
@@ -80,9 +86,9 @@ impl LlamaBayApp {
                                                     window,
                                                     cx,
                                                     |app, path, window, cx| {
-                                                        app.app_state.launcher.executable =
+                                                        app.editor.app_state.launcher.executable =
                                                             path.display().to_string();
-                                                        app.binary_info = None;
+                                                        app.editor.binary_info = None;
                                                         app.sync_launcher_inputs(window, cx);
                                                         app.reprobe_binary(window, cx);
                                                     },
@@ -96,6 +102,7 @@ impl LlamaBayApp {
                                             .tooltip(i18n::tr("launcher.mode"))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 let next = match this
+                                                    .editor
                                                     .app_state
                                                     .launcher
                                                     .subcommand_override
@@ -106,8 +113,11 @@ impl LlamaBayApp {
                                                     Some("server") => Some("none".to_string()),
                                                     _ => None,
                                                 };
-                                                this.app_state.launcher.subcommand_override = next;
-                                                this.binary_info = None;
+                                                this.editor
+                                                    .app_state
+                                                    .launcher
+                                                    .subcommand_override = next;
+                                                this.editor.binary_info = None;
                                                 this.reprobe_binary(window, cx);
                                             })),
                                     )
@@ -150,12 +160,11 @@ impl LlamaBayApp {
                                                     window,
                                                     cx,
                                                     |app, path, window, cx| {
-                                                        app.app_state.launcher.working_dir =
+                                                        app.editor.app_state.launcher.working_dir =
                                                             path.display().to_string();
                                                         app.sync_launcher_inputs(window, cx);
-                                                        app.recompute_derived_state();
-                                                        app.save_state_quietly();
-                                                        cx.notify();
+                                                        app.on_config_edited(window, cx);
+                                                        app.schedule_model_inspection(window, cx);
                                                     },
                                                 );
                                             })),
@@ -194,7 +203,7 @@ impl LlamaBayApp {
                                             |app, path, window, cx| {
                                                 let p = path.display().to_string();
                                                 AppState::record_recent(
-                                                    &mut app.app_state.recent_models,
+                                                    &mut app.editor.app_state.recent_models,
                                                     &p,
                                                 );
                                                 app.syncing_inputs = true;
@@ -233,7 +242,7 @@ impl LlamaBayApp {
                         .tooltip(path_str.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             AppState::record_recent(
-                                &mut this.app_state.recent_models,
+                                &mut this.editor.app_state.recent_models,
                                 &target_path,
                             );
                             this.syncing_inputs = true;
@@ -249,9 +258,9 @@ impl LlamaBayApp {
         }
 
         // Row 3: GGUF Metadata Strip + sibling mmproj one-click pairing
-        if self.gguf_summary.is_some() || suggested_mmproj.is_some() {
+        if self.editor.gguf_summary.is_some() || suggested_mmproj.is_some() {
             let mut meta_row = h_flex().gap_1p5().items_center().flex_wrap();
-            if let Some(summary) = &self.gguf_summary {
+            if let Some(summary) = &self.editor.gguf_summary {
                 if let Some(arch) = &summary.architecture {
                     meta_row =
                         meta_row.child(Tag::primary().outline().rounded_full().child(arch.clone()));
@@ -319,7 +328,7 @@ impl LlamaBayApp {
             card = card.child(meta_row);
         }
 
-        if let Some(err) = &self.probe_error {
+        if let Some(err) = &self.editor.probe_error {
             card = card.child(
                 div()
                     .text_xs()

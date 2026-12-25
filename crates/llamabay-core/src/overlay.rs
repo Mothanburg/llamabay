@@ -211,13 +211,13 @@ pub const OVERLAYS: &[ParamOverlay] = &[
     // ====== Core ======
     ov!(&["--model", "-m"], GroupId::Core, 10, i18n_key: Some("param.model"), widget: Some(WidgetKind::File), full_width: true),
     ov!(&["--mmproj", "-mm"], GroupId::Core, 20, i18n_key: Some("param.mmproj"), widget: Some(WidgetKind::File), full_width: true),
-    ov!(&["--ctx-size", "-c"], GroupId::Core, 30, i18n_key: Some("param.ctx_size"), widget: Some(WidgetKind::Int), emit: EmitPolicy::Always, initial: Some("0"), min: Some(0.0), max: Some(10_000_000.0), step: Some(1024.0)),
-    ov!(&["--n-gpu-layers", "--gpu-layers", "-ngl"], GroupId::Core, 40, i18n_key: Some("param.n_gpu_layers"), widget: Some(WidgetKind::EditableCombo), emit: EmitPolicy::Always, initial: Some("auto"), extra_choices: &["auto", "all", "0", "99"]),
-    ov!(&["--flash-attn", "-fa"], GroupId::Core, 50, i18n_key: Some("param.flash_attn"), widget: Some(WidgetKind::Enum), emit: EmitPolicy::Always, initial: Some("auto")),
-    ov!(&["--reasoning", "-rea"], GroupId::Core, 60, i18n_key: Some("param.reasoning"), widget: Some(WidgetKind::Enum), emit: EmitPolicy::Always, initial: Some("auto")),
+    ov!(&["--ctx-size", "-c"], GroupId::Core, 30, i18n_key: Some("param.ctx_size"), widget: Some(WidgetKind::Int), min: Some(0.0), max: Some(10_000_000.0), step: Some(1024.0)),
+    ov!(&["--n-gpu-layers", "--gpu-layers", "-ngl"], GroupId::Core, 40, i18n_key: Some("param.n_gpu_layers"), widget: Some(WidgetKind::EditableCombo), extra_choices: &["auto", "all", "0", "99"]),
+    ov!(&["--flash-attn", "-fa"], GroupId::Core, 50, i18n_key: Some("param.flash_attn"), widget: Some(WidgetKind::Enum)),
+    ov!(&["--reasoning", "-rea"], GroupId::Core, 60, i18n_key: Some("param.reasoning"), widget: Some(WidgetKind::Enum)),
     ov!(&["--host"], GroupId::Core, 70, i18n_key: Some("param.host"), widget: Some(WidgetKind::EditableCombo), emit: EmitPolicy::Always, initial: Some("127.0.0.1"), extra_choices: &["127.0.0.1", "0.0.0.0", "::", "localhost"]),
     ov!(&["--port"], GroupId::Core, 80, i18n_key: Some("param.port"), widget: Some(WidgetKind::Int), emit: EmitPolicy::Always, initial: Some("9931"), min: Some(1.0), max: Some(65535.0), step: Some(1.0)),
-    ov!(&["--parallel", "-np"], GroupId::Core, 90, i18n_key: Some("param.parallel"), widget: Some(WidgetKind::Int), emit: EmitPolicy::Always, initial: Some("-1"), min: Some(-1.0), max: Some(1024.0), step: Some(1.0)),
+    ov!(&["--parallel", "-np"], GroupId::Core, 90, i18n_key: Some("param.parallel"), widget: Some(WidgetKind::Int), min: Some(-1.0), max: Some(1024.0), step: Some(1.0)),
     ov!(&["--alias", "-a"], GroupId::Core, 100, i18n_key: Some("param.alias"), widget: Some(WidgetKind::Text)),
     // ====== Speculative ======
     ov!(&["--spec-default"], GroupId::Speculative, 10, i18n_key: Some("param.spec_default"), widget: Some(WidgetKind::Switch)),

@@ -1,12 +1,12 @@
-//! Cross-platform `llama-server` process supervision, ANSI-stripped log streaming,
+//! Cross-platform `llama-server` process supervision, single ANSI-stripped `LogRingBuffer`,
 //! OS-level process-tree cleanup (Win32 Job Object / Unix PGID + Linux PR_SET_PDEATHSIG),
-//! and `/health` polling via `ureq`.
+//! `run_id`-isolated lifecycle events, non-blocking async stop, and `/health` polling via `ureq`.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,19 +19,102 @@ const DEFAULT_HEALTH_TIMEOUT_SECS: u64 = 180;
 pub enum ServerState {
     Stopped,
     Starting,
-    Running,
+    Loading,
+    Ready,
+    Unhealthy(String),
     Stopping,
     Failed(String),
 }
 
+impl ServerState {
+    /// Returns `true` while a managed server process or stop sequence is in flight.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            Self::Starting | Self::Loading | Self::Ready | Self::Unhealthy(_) | Self::Stopping
+        )
+    }
+
+    /// Returns `true` when the server is reachable or running past health-check timeout.
+    pub fn can_open_webui(&self) -> bool {
+        matches!(self, Self::Ready | Self::Unhealthy(_))
+    }
+}
+
+/// Lifecycle events emitted by [`LlamaServerRunner`]. Every event carries its originating `run_id`
+/// so stale background events from earlier processes can never corrupt a newer run.
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
-    StateChanged(ServerState),
-    LogLine(String),
-    Pid(u32),
-    HealthReady(String),
-    HealthTimeout,
-    Exited(Option<i32>),
+    StateChanged { run_id: u64, state: ServerState },
+    Pid { run_id: u64, pid: u32 },
+    HealthReady { run_id: u64, web_url: String },
+    HealthTimeout { run_id: u64, message: String },
+    Exited { run_id: u64, code: Option<i32> },
+}
+
+impl RunnerEvent {
+    pub fn run_id(&self) -> u64 {
+        match self {
+            Self::StateChanged { run_id, .. }
+            | Self::Pid { run_id, .. }
+            | Self::HealthReady { run_id, .. }
+            | Self::HealthTimeout { run_id, .. }
+            | Self::Exited { run_id, .. } => *run_id,
+        }
+    }
+}
+
+/// Single bounded ring buffer for server stdout/stderr logs with a monotonic version counter.
+#[derive(Debug)]
+pub struct LogRingBuffer {
+    lines: VecDeque<String>,
+    version: u64,
+    capacity: usize,
+}
+
+impl Default for LogRingBuffer {
+    fn default() -> Self {
+        Self::with_capacity(MAX_LOG_LINES)
+    }
+}
+
+impl LogRingBuffer {
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            lines: VecDeque::with_capacity(capacity.min(256)),
+            version: 0,
+            capacity: capacity.max(1),
+        }
+    }
+
+    pub fn push(&mut self, line: String) {
+        if self.lines.len() >= self.capacity {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn clear(&mut self) {
+        self.lines.clear();
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn snapshot(&self) -> (u64, Vec<String>) {
+        (self.version, self.lines.iter().cloned().collect())
+    }
 }
 
 /// Launch specification passed to [`LlamaServerRunner::start`].
@@ -57,6 +140,7 @@ impl LaunchRequest {
 }
 
 struct ActiveProcess {
+    run_id: u64,
     pid: u32,
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
@@ -65,10 +149,12 @@ struct ActiveProcess {
     _job: Option<WindowsJob>,
 }
 
-/// Manages a single `llama-server` child process and streams its lifecycle events.
+/// Manages a single `llama-server` child process and streams its `run_id`-tagged lifecycle events.
 pub struct LlamaServerRunner {
     state: Arc<Mutex<ServerState>>,
-    logs: Arc<Mutex<VecDeque<String>>>,
+    logs: Arc<Mutex<LogRingBuffer>>,
+    next_run_id: u64,
+    active_run_id: Arc<AtomicU64>,
     active: Option<ActiveProcess>,
     tx: mpsc::Sender<RunnerEvent>,
     rx: mpsc::Receiver<RunnerEvent>,
@@ -85,7 +171,9 @@ impl LlamaServerRunner {
         let (tx, rx) = mpsc::channel();
         Self {
             state: Arc::new(Mutex::new(ServerState::Stopped)),
-            logs: Arc::new(Mutex::new(VecDeque::with_capacity(256))),
+            logs: Arc::new(Mutex::new(LogRingBuffer::default())),
+            next_run_id: 1,
+            active_run_id: Arc::new(AtomicU64::new(0)),
             active: None,
             tx,
             rx,
@@ -97,6 +185,10 @@ impl LlamaServerRunner {
             .lock()
             .map(|s| s.clone())
             .unwrap_or(ServerState::Stopped)
+    }
+
+    pub fn current_run_id(&self) -> u64 {
+        self.active_run_id.load(Ordering::SeqCst)
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -112,11 +204,19 @@ impl LlamaServerRunner {
         false
     }
 
-    /// Drain pending events produced by background reader, watcher, and health threads.
+    /// Drain pending lifecycle events produced by background watcher and health threads,
+    /// automatically filtering out stale events from older runs.
     pub fn drain_events(&mut self) -> Vec<RunnerEvent> {
+        let current = self.active_run_id.load(Ordering::SeqCst);
         let mut events = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
-            if matches!(ev, RunnerEvent::Exited(_)) {
+            let ev_run = ev.run_id();
+            if current != 0 && ev_run != current {
+                continue;
+            }
+            if let RunnerEvent::Exited { run_id, .. } = ev
+                && self.active.as_ref().is_some_and(|a| a.run_id == run_id)
+            {
                 self.active = None;
             }
             events.push(ev);
@@ -124,16 +224,24 @@ impl LlamaServerRunner {
         events
     }
 
+    pub fn log_version(&self) -> u64 {
+        self.logs.lock().map(|b| b.version()).unwrap_or(0)
+    }
+
     pub fn logs_snapshot(&self) -> Vec<String> {
+        self.logs.lock().map(|b| b.snapshot().1).unwrap_or_default()
+    }
+
+    pub fn logs_snapshot_with_version(&self) -> (u64, Vec<String>) {
         self.logs
             .lock()
-            .map(|q| q.iter().cloned().collect())
-            .unwrap_or_default()
+            .map(|b| b.snapshot())
+            .unwrap_or_else(|_| (0, Vec::new()))
     }
 
     pub fn clear_logs(&self) {
-        if let Ok(mut q) = self.logs.lock() {
-            q.clear();
+        if let Ok(mut b) = self.logs.lock() {
+            b.clear();
         }
     }
 
@@ -145,6 +253,10 @@ impl LlamaServerRunner {
         let Some((program, args)) = req.argv.split_first() else {
             return Err("empty command argv".to_string());
         };
+
+        let run_id = self.next_run_id;
+        self.next_run_id += 1;
+        self.active_run_id.store(run_id, Ordering::SeqCst);
 
         let mut cmd = Command::new(program);
         cmd.args(args)
@@ -182,14 +294,14 @@ impl LlamaServerRunner {
             }
         }
 
-        self.set_state(ServerState::Starting);
+        self.set_state(run_id, ServerState::Starting);
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
                 let msg = format!("failed to start {program}: {err}");
                 self.push_log(&msg);
-                self.set_state(ServerState::Failed(msg.clone()));
+                self.set_state(run_id, ServerState::Failed(msg.clone()));
                 return Err(msg);
             }
         };
@@ -214,13 +326,13 @@ impl LlamaServerRunner {
             }
         };
 
-        let _ = self.tx.send(RunnerEvent::Pid(pid));
+        let _ = self.tx.send(RunnerEvent::Pid { run_id, pid });
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_log_reader(stdout, self.logs.clone(), self.tx.clone());
+            spawn_log_reader(stdout, self.logs.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_log_reader(stderr, self.logs.clone(), self.tx.clone());
+            spawn_log_reader(stderr, self.logs.clone());
         }
 
         let child_arc = Arc::new(Mutex::new(Some(child)));
@@ -233,6 +345,7 @@ impl LlamaServerRunner {
             let stopping_watch = stopping.clone();
             let cancel_watch = cancel_health.clone();
             let state_watch = self.state.clone();
+            let active_run_watch = self.active_run_id.clone();
             let tx_watch = self.tx.clone();
             thread::spawn(move || {
                 loop {
@@ -258,6 +371,9 @@ impl LlamaServerRunner {
 
                     if let Some(code) = exit_status {
                         cancel_watch.store(true, Ordering::SeqCst);
+                        if active_run_watch.load(Ordering::SeqCst) != run_id {
+                            return;
+                        }
                         let was_stopping = stopping_watch.load(Ordering::SeqCst);
                         let new_state = if was_stopping || code == Some(0) {
                             ServerState::Stopped
@@ -271,8 +387,11 @@ impl LlamaServerRunner {
                         if let Ok(mut st) = state_watch.lock() {
                             *st = new_state.clone();
                         }
-                        let _ = tx_watch.send(RunnerEvent::StateChanged(new_state));
-                        let _ = tx_watch.send(RunnerEvent::Exited(code));
+                        let _ = tx_watch.send(RunnerEvent::StateChanged {
+                            run_id,
+                            state: new_state,
+                        });
+                        let _ = tx_watch.send(RunnerEvent::Exited { run_id, code });
                         return;
                     }
 
@@ -284,30 +403,27 @@ impl LlamaServerRunner {
         // Background `/health` poller thread.
         if let Some(health_url) = req.health_url {
             let web_url = req.web_url.unwrap_or_else(|| health_url.clone());
-            let cancel = cancel_health.clone();
-            let state_arc = self.state.clone();
-            let logs_arc = self.logs.clone();
-            let tx = self.tx.clone();
-            let timeout = req.health_timeout;
-            thread::spawn(move || {
-                poll_health_loop(
-                    &health_url,
-                    &web_url,
-                    timeout,
-                    cancel,
-                    state_arc,
-                    logs_arc,
-                    tx,
-                );
-            });
+            spawn_health_poller(
+                run_id,
+                health_url,
+                web_url,
+                req.health_timeout,
+                cancel_health.clone(),
+                self.active_run_id.clone(),
+                self.state.clone(),
+                self.logs.clone(),
+                self.tx.clone(),
+            );
         } else {
-            self.set_state(ServerState::Running);
-            let _ = self
-                .tx
-                .send(RunnerEvent::HealthReady(req.web_url.unwrap_or_default()));
+            self.set_state(run_id, ServerState::Ready);
+            let _ = self.tx.send(RunnerEvent::HealthReady {
+                run_id,
+                web_url: req.web_url.unwrap_or_default(),
+            });
         }
 
         self.active = Some(ActiveProcess {
+            run_id,
             pid,
             child: child_arc,
             stopping,
@@ -319,103 +435,100 @@ impl LlamaServerRunner {
         Ok(pid)
     }
 
-    /// Gracefully terminate the managed server process group, escalating to SIGKILL / kill after `wait_ms`.
+    /// Re-run `/health` polling on an active process (e.g. after transitioning to `Unhealthy`).
+    pub fn retry_health_check(
+        &mut self,
+        health_url: String,
+        web_url: String,
+        timeout: Duration,
+    ) -> bool {
+        let Some(active) = self.active.as_mut() else {
+            return false;
+        };
+        let run_id = active.run_id;
+        active.cancel_health.store(true, Ordering::SeqCst);
+        let new_cancel = Arc::new(AtomicBool::new(false));
+        active.cancel_health = new_cancel.clone();
+
+        self.set_state(run_id, ServerState::Loading);
+        spawn_health_poller(
+            run_id,
+            health_url,
+            web_url,
+            timeout,
+            new_cancel,
+            self.active_run_id.clone(),
+            self.state.clone(),
+            self.logs.clone(),
+            self.tx.clone(),
+        );
+        true
+    }
+
+    /// Begin graceful termination of the managed process group on a background thread without
+    /// blocking the caller. Returns a `JoinHandle` if an active process is being stopped.
+    pub fn begin_stop(&mut self, wait: Duration) -> Option<thread::JoinHandle<()>> {
+        let Some(active) = self.active.take() else {
+            let run_id = self.active_run_id.load(Ordering::SeqCst);
+            if !matches!(self.state(), ServerState::Stopped | ServerState::Failed(_)) {
+                self.set_state(run_id, ServerState::Stopped);
+            }
+            return None;
+        };
+
+        let run_id = active.run_id;
+        active.cancel_health.store(true, Ordering::SeqCst);
+        active.stopping.store(true, Ordering::SeqCst);
+        self.set_state(run_id, ServerState::Stopping);
+
+        let state_arc = self.state.clone();
+        let active_run_arc = self.active_run_id.clone();
+        let tx = self.tx.clone();
+
+        Some(thread::spawn(move || {
+            terminate_active_process(active, wait);
+            if active_run_arc.load(Ordering::SeqCst) == run_id {
+                if let Ok(mut st) = state_arc.lock() {
+                    *st = ServerState::Stopped;
+                }
+                let _ = tx.send(RunnerEvent::StateChanged {
+                    run_id,
+                    state: ServerState::Stopped,
+                });
+                let _ = tx.send(RunnerEvent::Exited { run_id, code: None });
+            }
+        }))
+    }
+
+    /// Synchronously terminate the managed server process group, escalating after default wait.
     pub fn stop(&mut self) {
         self.stop_with_timeout(Duration::from_millis(DEFAULT_STOP_WAIT_MS));
     }
 
     pub fn stop_with_timeout(&mut self, wait: Duration) {
-        let Some(active) = self.active.take() else {
-            if !matches!(self.state(), ServerState::Stopped | ServerState::Failed(_)) {
-                self.set_state(ServerState::Stopped);
-            }
-            return;
-        };
-
-        active.cancel_health.store(true, Ordering::SeqCst);
-        active.stopping.store(true, Ordering::SeqCst);
-        self.set_state(ServerState::Stopping);
-
-        #[cfg(unix)]
-        let pid = active.pid;
-
-        #[cfg(unix)]
-        {
-            // Send SIGTERM to the entire process group (-pgid).
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
-            }
+        if let Some(handle) = self.begin_stop(wait) {
+            let _ = handle.join();
         }
-
-        #[cfg(windows)]
-        {
-            if let Some(ref job) = active._job {
-                job.terminate();
-            }
-            if let Ok(mut guard) = active.child.lock()
-                && let Some(ch) = guard.as_mut()
-            {
-                let _ = ch.kill();
-            }
-        }
-
-        let deadline = Instant::now() + wait;
-        loop {
-            let exited = {
-                let Ok(mut guard) = active.child.lock() else {
-                    break;
-                };
-                match guard.as_mut() {
-                    None => true,
-                    Some(ch) => match ch.try_wait() {
-                        Ok(Some(_)) => {
-                            *guard = None;
-                            true
-                        }
-                        Ok(None) => false,
-                        Err(_) => {
-                            *guard = None;
-                            true
-                        }
-                    },
-                }
-            };
-
-            if exited {
-                break;
-            }
-            if Instant::now() >= deadline {
-                #[cfg(unix)]
-                unsafe {
-                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-                }
-                if let Ok(mut guard) = active.child.lock()
-                    && let Some(ch) = guard.as_mut()
-                {
-                    let _ = ch.kill();
-                    let _ = ch.wait();
-                    *guard = None;
-                }
-                break;
-            }
-            thread::sleep(Duration::from_millis(40));
-        }
-
-        self.set_state(ServerState::Stopped);
     }
 
-    fn set_state(&self, new_state: ServerState) {
+    fn set_state(&self, run_id: u64, new_state: ServerState) {
+        if self.active_run_id.load(Ordering::SeqCst) != run_id && run_id != 0 {
+            return;
+        }
         if let Ok(mut st) = self.state.lock() {
             if *st == new_state {
                 return;
             }
             *st = new_state.clone();
         }
-        let _ = self.tx.send(RunnerEvent::StateChanged(new_state));
+        let _ = self.tx.send(RunnerEvent::StateChanged {
+            run_id,
+            state: new_state,
+        });
     }
 
     fn push_log(&self, line: &str) {
-        push_ring_log(&self.logs, &self.tx, line);
+        push_ring_log(&self.logs, line);
     }
 }
 
@@ -425,11 +538,74 @@ impl Drop for LlamaServerRunner {
     }
 }
 
-fn spawn_log_reader<R: std::io::Read + Send + 'static>(
-    stream: R,
-    logs: Arc<Mutex<VecDeque<String>>>,
-    tx: mpsc::Sender<RunnerEvent>,
-) {
+fn terminate_active_process(active: ActiveProcess, wait: Duration) {
+    #[cfg(unix)]
+    let pid = active.pid;
+
+    #[cfg(unix)]
+    {
+        // Send SIGTERM to the entire process group (-pgid).
+        unsafe {
+            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(ref job) = active._job {
+            job.terminate();
+        }
+        if let Ok(mut guard) = active.child.lock()
+            && let Some(ch) = guard.as_mut()
+        {
+            let _ = ch.kill();
+        }
+    }
+
+    let deadline = Instant::now() + wait;
+    loop {
+        let exited = {
+            let Ok(mut guard) = active.child.lock() else {
+                break;
+            };
+            match guard.as_mut() {
+                None => true,
+                Some(ch) => match ch.try_wait() {
+                    Ok(Some(_)) => {
+                        *guard = None;
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(_) => {
+                        *guard = None;
+                        true
+                    }
+                },
+            }
+        };
+
+        if exited {
+            break;
+        }
+        if Instant::now() >= deadline {
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            }
+            if let Ok(mut guard) = active.child.lock()
+                && let Some(ch) = guard.as_mut()
+            {
+                let _ = ch.kill();
+                let _ = ch.wait();
+                *guard = None;
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn spawn_log_reader<R: std::io::Read + Send + 'static>(stream: R, logs: Arc<Mutex<LogRingBuffer>>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(stream);
         let mut buf = Vec::with_capacity(256);
@@ -441,7 +617,7 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
                     let raw = String::from_utf8_lossy(&buf);
                     let cleaned = strip_ansi(raw.trim_end_matches(['\r', '\n']));
                     if !cleaned.is_empty() {
-                        push_ring_log(&logs, &tx, &cleaned);
+                        push_ring_log(&logs, &cleaned);
                     }
                 }
                 Err(_) => break,
@@ -450,23 +626,49 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
     });
 }
 
-fn push_ring_log(logs: &Arc<Mutex<VecDeque<String>>>, tx: &mpsc::Sender<RunnerEvent>, line: &str) {
-    if let Ok(mut q) = logs.lock() {
-        if q.len() >= MAX_LOG_LINES {
-            q.pop_front();
-        }
-        q.push_back(line.to_string());
+fn push_ring_log(logs: &Arc<Mutex<LogRingBuffer>>, line: &str) {
+    if let Ok(mut buf) = logs.lock() {
+        buf.push(line.to_string());
     }
-    let _ = tx.send(RunnerEvent::LogLine(line.to_string()));
 }
 
+#[allow(clippy::too_many_arguments)]
+fn spawn_health_poller(
+    run_id: u64,
+    health_url: String,
+    web_url: String,
+    timeout: Duration,
+    cancel: Arc<AtomicBool>,
+    active_run_id: Arc<AtomicU64>,
+    state: Arc<Mutex<ServerState>>,
+    logs: Arc<Mutex<LogRingBuffer>>,
+    tx: mpsc::Sender<RunnerEvent>,
+) {
+    thread::spawn(move || {
+        poll_health_loop(
+            run_id,
+            &health_url,
+            &web_url,
+            timeout,
+            cancel,
+            active_run_id,
+            state,
+            logs,
+            tx,
+        );
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
 fn poll_health_loop(
+    run_id: u64,
     health_url: &str,
     web_url: &str,
     timeout: Duration,
     cancel: Arc<AtomicBool>,
+    active_run_id: Arc<AtomicU64>,
     state: Arc<Mutex<ServerState>>,
-    logs: Arc<Mutex<VecDeque<String>>>,
+    logs: Arc<Mutex<LogRingBuffer>>,
     tx: mpsc::Sender<RunnerEvent>,
 ) {
     let config = ureq::Agent::config_builder()
@@ -475,40 +677,67 @@ fn poll_health_loop(
         .build();
     let agent: ureq::Agent = config.into();
     let deadline = Instant::now() + timeout;
+    let mut marked_loading = false;
 
-    while !cancel.load(Ordering::SeqCst) {
+    while !cancel.load(Ordering::SeqCst) && active_run_id.load(Ordering::SeqCst) == run_id {
         if let Ok(resp) = agent.get(health_url).call() {
             let status = resp.status().as_u16();
             if (200..300).contains(&status) {
-                if !cancel.load(Ordering::SeqCst) {
+                if !cancel.load(Ordering::SeqCst) && active_run_id.load(Ordering::SeqCst) == run_id
+                {
                     if let Ok(mut st) = state.lock() {
-                        *st = ServerState::Running;
+                        *st = ServerState::Ready;
                     }
-                    let _ = tx.send(RunnerEvent::StateChanged(ServerState::Running));
-                    let _ = tx.send(RunnerEvent::HealthReady(web_url.to_string()));
+                    let _ = tx.send(RunnerEvent::StateChanged {
+                        run_id,
+                        state: ServerState::Ready,
+                    });
+                    let _ = tx.send(RunnerEvent::HealthReady {
+                        run_id,
+                        web_url: web_url.to_string(),
+                    });
                 }
                 return;
             }
-            // 503 means model is still loading; keep polling.
+            if status == 503
+                && !marked_loading
+                && !cancel.load(Ordering::SeqCst)
+                && active_run_id.load(Ordering::SeqCst) == run_id
+            {
+                marked_loading = true;
+                if let Ok(mut st) = state.lock()
+                    && matches!(*st, ServerState::Starting)
+                {
+                    *st = ServerState::Loading;
+                    let _ = tx.send(RunnerEvent::StateChanged {
+                        run_id,
+                        state: ServerState::Loading,
+                    });
+                }
+            }
         }
 
         if Instant::now() >= deadline {
-            if !cancel.load(Ordering::SeqCst) {
-                push_ring_log(
-                    &logs,
-                    &tx,
-                    "[llamabay] Health check timed out while process is still running; WebUI unlocked.",
-                );
+            if !cancel.load(Ordering::SeqCst) && active_run_id.load(Ordering::SeqCst) == run_id {
+                let msg = "health check timed out while process is still running".to_string();
+                push_ring_log(&logs, &format!("[llamabay] {msg}"));
+                let unhealthy = ServerState::Unhealthy(msg.clone());
                 if let Ok(mut st) = state.lock() {
-                    *st = ServerState::Running;
+                    *st = unhealthy.clone();
                 }
-                let _ = tx.send(RunnerEvent::StateChanged(ServerState::Running));
-                let _ = tx.send(RunnerEvent::HealthTimeout);
+                let _ = tx.send(RunnerEvent::StateChanged {
+                    run_id,
+                    state: unhealthy,
+                });
+                let _ = tx.send(RunnerEvent::HealthTimeout {
+                    run_id,
+                    message: msg,
+                });
             }
             return;
         }
 
-        thread::sleep(Duration::from_millis(400));
+        thread::sleep(Duration::from_millis(200));
     }
 }
 
@@ -558,6 +787,10 @@ pub fn strip_ansi(input: &str) -> String {
 struct WindowsJob {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
+
+// Safety: A Win32 Job Object HANDLE is a process-wide kernel handle valid across threads.
+#[cfg(windows)]
+unsafe impl Send for WindowsJob {}
 
 #[cfg(windows)]
 impl WindowsJob {

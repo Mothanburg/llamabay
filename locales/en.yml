@@ -5,7 +5,9 @@ app:
 status:
   stopped: "Stopped"
   starting: "Starting..."
+  loading: "Loading model..."
   running: "Running"
+  unhealthy: "Unhealthy (timeout)"
   stopping: "Stopping..."
   failed: "Failed"
 
@@ -15,6 +17,8 @@ header:
   open_webui: "Open WebUI"
   copy_api: "Copy API URL"
   copy_cmd: "Copy Command"
+  copy_cmd_full: "Copy Full Command (with secrets)"
+  retry_health: "Retry Health Check"
   save_preset: "Save Preset"
   load_preset: "Load Preset"
   devices: "Devices"
@@ -23,6 +27,7 @@ header:
   theme_dark: "Dark"
   theme_system: "System"
   reprobe: "Re-probe"
+  probing: "Probing..."
   no_binary: "No llama binary detected"
 
 launcher:
@@ -89,6 +94,9 @@ drawer:
   curl_snippet: "Quick Test (curl)"
   copied: "Copied to clipboard"
   server_not_running: "Start the server to activate live endpoints."
+  secrets_redacted_hint: "Secret values are masked in preview and default copy."
+  active_endpoint_notice: "Showing live endpoints of the running server; host/port edits apply after restart."
+  unhealthy_notice: "Health check timed out while the process is still running. You can retry health check, open WebUI anyway, or stop the server."
 
 dialog:
   close: "Close"
@@ -98,12 +106,22 @@ dialog:
   json_valid: "Valid JSON"
   json_invalid: "Invalid JSON: %{error}"
   devices_title: "Detected Compute Devices"
+  devices_loading: "Detecting compute devices..."
   devices_empty: "No devices reported by --list-devices."
   devices_apply: "Use Selected"
   flag_diff_dialog_title: "Unsupported Flags Diff"
   preset_saved: "Preset saved to %{path}"
   preset_loaded: "Preset loaded from %{path}"
   preset_error: "Preset error: %{error}"
+  foreign_binary_title: "Confirm Preset Executable"
+  foreign_binary_body: "This preset specifies a different executable: %{path}. Allow LlamaBay to probe and switch to it?"
+  foreign_binary_switch: "Probe & Switch"
+  foreign_binary_keep_current: "Load Params Only"
+
+notification:
+  corrupt_state_backup: "Previous state.json was unreadable and backed up to %{path}."
+  save_failed: "Failed to save configuration: %{error}"
+  health_unhealthy: "Server process is running, but /health timed out."
 
 group:
   core: "Core"

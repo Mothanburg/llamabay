@@ -12,8 +12,9 @@ use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, di
 use llamabay_core::i18n;
 use llamabay_core::overlay::GroupId;
 
-use crate::app::{LlamaBayApp, ParamFilter};
+use crate::app::LlamaBayApp;
 use crate::theme::card_bg;
+use crate::view_state::ParamFilter;
 
 impl LlamaBayApp {
     pub(crate) fn render_param_browser(
@@ -21,7 +22,7 @@ impl LlamaBayApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let query_lower = self.search_query.trim().to_ascii_lowercase();
+        let query_lower = self.view.search_query.trim().to_ascii_lowercase();
         let match_count = self.visible_param_count();
 
         let mut container = v_flex().w_full().gap_3();
@@ -48,27 +49,27 @@ impl LlamaBayApp {
                     .child(filter_btn(
                         "flt-all",
                         i18n::tr("browser.filter_all"),
-                        self.filter_mode == ParamFilter::All,
+                        self.view.filter_mode == ParamFilter::All,
                         cx.listener(|this, _, _, cx| {
-                            this.filter_mode = ParamFilter::All;
+                            this.view.filter_mode = ParamFilter::All;
                             cx.notify();
                         }),
                     ))
                     .child(filter_btn(
                         "flt-mod",
                         i18n::tr("browser.filter_modified"),
-                        self.filter_mode == ParamFilter::Modified,
+                        self.view.filter_mode == ParamFilter::Modified,
                         cx.listener(|this, _, _, cx| {
-                            this.filter_mode = ParamFilter::Modified;
+                            this.view.filter_mode = ParamFilter::Modified;
                             cx.notify();
                         }),
                     ))
                     .child(filter_btn(
                         "flt-warn",
                         i18n::tr("browser.filter_warnings"),
-                        self.filter_mode == ParamFilter::Warnings,
+                        self.view.filter_mode == ParamFilter::Warnings,
                         cx.listener(|this, _, _, cx| {
-                            this.filter_mode = ParamFilter::Warnings;
+                            this.view.filter_mode = ParamFilter::Warnings;
                             cx.notify();
                         }),
                     )),
@@ -86,8 +87,8 @@ impl LlamaBayApp {
         container = container.child(toolbar);
 
         // 2. Upgrade Flag Diff Banner (unsupported flags + newly added hint)
-        if !self.flag_diff.unsupported.is_empty() {
-            let count = self.flag_diff.unsupported.len().to_string();
+        if !self.editor.flag_diff.unsupported.is_empty() {
+            let count = self.editor.flag_diff.unsupported.len().to_string();
             let msg = i18n::tr_fmt("browser.flag_diff_title", &[("count", &count)]);
             container = container.child(
                 v_flex()
@@ -134,26 +135,28 @@ impl LlamaBayApp {
                                             .ghost()
                                             .small()
                                             .label(i18n::tr("browser.flag_diff_remove"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.clear_unsupported_flags(cx);
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.clear_unsupported_flags(window, cx);
                                             })),
                                     ),
                             ),
                     ),
             );
-        } else if !self.flag_diff.newly_added.is_empty() {
-            let count = self.flag_diff.newly_added.len().to_string();
+        } else if !self.editor.flag_diff.newly_added.is_empty() {
+            let count = self.editor.flag_diff.newly_added.len().to_string();
             let msg = i18n::tr_fmt("browser.flag_diff_added", &[("count", &count)]);
             container = container.child(Alert::info("flag-diff-added", msg));
         }
 
         // 3. Frequency-ordered collapsible Accordion groups
         let active_groups: Vec<GroupId> = self
+            .editor
             .catalog
             .active_groups()
             .into_iter()
             .filter(|&g| {
-                self.catalog
+                self.editor
+                    .catalog
                     .params_in_group(g)
                     .iter()
                     .any(|p| self.param_passes_filter(p, &query_lower))
@@ -165,8 +168,9 @@ impl LlamaBayApp {
             let mut accordion = Accordion::new("param-accordion").multiple(true);
 
             for &group in &active_groups {
-                let is_open = self.expanded_groups.contains(&group);
+                let is_open = self.view.expanded_groups.contains(&group);
                 let specs: Vec<_> = self
+                    .editor
                     .catalog
                     .params_in_group(group)
                     .into_iter()
@@ -276,7 +280,7 @@ impl LlamaBayApp {
                             next_open.insert(g);
                         }
                     }
-                    this.expanded_groups = next_open;
+                    this.view.expanded_groups = next_open;
                     cx.notify();
                 },
             ));

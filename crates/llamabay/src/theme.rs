@@ -71,7 +71,9 @@ pub fn status_tag(state: &ServerState) -> (Tag, String) {
     match state {
         ServerState::Stopped => (Tag::secondary().rounded_full(), i18n::tr("status.stopped")),
         ServerState::Starting => (Tag::warning().rounded_full(), i18n::tr("status.starting")),
-        ServerState::Running => (Tag::success().rounded_full(), i18n::tr("status.running")),
+        ServerState::Loading => (Tag::info().rounded_full(), i18n::tr("status.loading")),
+        ServerState::Ready => (Tag::success().rounded_full(), i18n::tr("status.running")),
+        ServerState::Unhealthy(_) => (Tag::warning().rounded_full(), i18n::tr("status.unhealthy")),
         ServerState::Stopping => (Tag::warning().rounded_full(), i18n::tr("status.stopping")),
         ServerState::Failed(_) => (Tag::danger().rounded_full(), i18n::tr("status.failed")),
     }

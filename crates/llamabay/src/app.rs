@@ -1,7 +1,10 @@
-//! Central `LlamaBayApp` entity coordinating core domain logic, process supervision, and GPUI views.
+//! Central `LlamaBayApp` controller coordinating [`EditorState`], [`ViewState`],
+//! [`RuntimeState`], background OS threads (zero Tokio), and GPUI views.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -18,82 +21,40 @@ use gpui_kit::{
 };
 
 use llamabay_core::binary::{
-    BinaryInfo, BinaryMode, DeviceInfo, detect_default_binary, probe_binary, resolve_executable,
+    BinaryInfo, DEFAULT_PROBE_TIMEOUT, detect_default_binary_with_options,
+    probe_binary_with_options, resolve_executable,
 };
 use llamabay_core::catalog::{Catalog, ParamSpec, ParamValue, ParamValues};
-use llamabay_core::command::{
-    EndpointInfo, build_argv, extract_endpoint_urls, format_command_bash, format_command_powershell,
-};
-use llamabay_core::gguf::{GgufSummary, find_sibling_mmproj, read_gguf_summary};
+use llamabay_core::command::EndpointInfo;
+use llamabay_core::gguf::inspect_model_file;
 use llamabay_core::i18n;
 use llamabay_core::overlay::{EmitPolicy, GroupId, WidgetKind};
-use llamabay_core::runner::{LaunchRequest, LlamaServerRunner, RunnerEvent, ServerState};
-use llamabay_core::state::{AppState, FlagDiff, PresetFile, reconcile_with_catalog};
-use llamabay_core::validator::{ValidateOptions, ValidationReport, validate_launch};
+use llamabay_core::plan::LaunchPlan;
+use llamabay_core::runner::{RunnerEvent, ServerState};
+use llamabay_core::state::{AppState, PresetFile, reconcile_with_catalog};
+use llamabay_core::validator::{ValidateOptions, expand_tilde, validate_launch};
 
-use crate::theme::{AppThemeMode, canvas_bg};
+use crate::async_ops::spawn_blocking_thread;
+use crate::editor_state::EditorState;
+use crate::runtime_state::RuntimeState;
+use crate::theme::canvas_bg;
+use crate::view_state::{DrawerTab, ParamFilter, ShellKind, ViewState};
 
 actions!(
     llamabay,
     [StartServer, StopServer, FocusSearch, ClearLogs, CopyCommand]
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParamFilter {
-    All,
-    Modified,
-    Warnings,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawerTab {
-    Logs,
-    Command,
-    StatusApi,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShellKind {
-    Bash,
-    PowerShell,
-}
-
 pub struct LlamaBayApp {
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) state_dir: PathBuf,
-    pub(crate) app_state: AppState,
-    pub(crate) binary_info: Option<BinaryInfo>,
-    pub(crate) probe_error: Option<String>,
-    pub(crate) catalog: Catalog,
-    pub(crate) flag_diff: FlagDiff,
-    pub(crate) validation: ValidationReport,
-    pub(crate) endpoint: EndpointInfo,
-    pub(crate) command_bash: String,
-    pub(crate) command_powershell: String,
-    pub(crate) gguf_summary: Option<GgufSummary>,
-    pub(crate) sibling_mmproj: Vec<PathBuf>,
-    pub(crate) cached_devices: Vec<DeviceInfo>,
+    pub(crate) editor: EditorState,
+    pub(crate) view: ViewState,
+    pub(crate) runtime: RuntimeState,
 
-    pub(crate) runner: LlamaServerRunner,
-    pub(crate) server_state: ServerState,
-    pub(crate) server_pid: Option<u32>,
-    pub(crate) logs: Vec<String>,
-    pub(crate) auto_scroll: bool,
     pub(crate) log_filter_input: Entity<InputState>,
-    pub(crate) log_filter_query: String,
     pub(crate) log_scroll: ScrollHandle,
     pub(crate) main_scroll: ScrollHandle,
-
-    pub(crate) theme_mode: AppThemeMode,
-    pub(crate) locale: String,
     pub(crate) search_input: Entity<InputState>,
-    pub(crate) search_query: String,
-    pub(crate) filter_mode: ParamFilter,
-    pub(crate) expanded_groups: HashSet<GroupId>,
-    pub(crate) pre_search_expanded: Option<HashSet<GroupId>>,
-    pub(crate) drawer_tab: DrawerTab,
-    pub(crate) shell_kind: ShellKind,
-    pub(crate) drawer_visible: bool,
 
     pub(crate) exec_input: Entity<InputState>,
     pub(crate) workdir_input: Entity<InputState>,
@@ -110,41 +71,41 @@ impl LlamaBayApp {
         state_dir: PathBuf,
         initial_state: AppState,
         startup_preset: Option<(PathBuf, PresetFile)>,
+        corrupt_backup_notice: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut app = Self::build_skeleton(state_dir, initial_state, window, cx);
-        app.theme_mode.apply(window, cx);
+        app.view.theme_mode.apply(window, cx);
+
+        if let Some(backup_path) = corrupt_backup_notice {
+            let p = backup_path.display().to_string();
+            window.push_notification(
+                Notification::warning(i18n::tr_fmt(
+                    "notification.corrupt_state_backup",
+                    &[("path", &p)],
+                )),
+                cx,
+            );
+        }
 
         let pending_params = if let Some((_, preset)) = startup_preset {
             if !preset.launcher.executable.trim().is_empty() {
-                app.app_state.launcher.executable = preset.launcher.executable;
+                app.editor.app_state.launcher.executable = preset.launcher.executable;
             }
-            app.app_state.launcher.subcommand_override = preset.launcher.subcommand_override;
-            app.app_state.launcher.working_dir = preset.launcher.working_dir;
-            app.app_state.launcher.extra_args = preset.launcher.extra_args;
+            app.editor.app_state.launcher.subcommand_override = preset.launcher.subcommand_override;
+            app.editor.app_state.launcher.working_dir = preset.launcher.working_dir;
+            app.editor.app_state.launcher.extra_args = preset.launcher.extra_args;
             Some(preset.params)
         } else {
             None
         };
 
-        // Initial binary probe (target executable first, then auto-detect on PATH).
-        let saved_exe = app.app_state.launcher.executable.trim().to_string();
-        if !saved_exe.is_empty() {
-            app.reprobe_binary_with_params(pending_params, window, cx);
-        } else if let Some((info, help_text)) = detect_default_binary() {
-            app.app_state.launcher.executable = info.executable.display().to_string();
-            let params_to_reconcile =
-                pending_params.unwrap_or_else(|| app.app_state.params.clone());
-            app.apply_probed_binary(info, &help_text, &params_to_reconcile, window, cx);
-        } else {
-            if let Some(params) = pending_params {
-                app.app_state.params = params;
-            }
-            app.sync_launcher_inputs(window, cx);
-            app.inspect_current_model();
-            app.recompute_derived_state();
-        }
+        app.sync_launcher_inputs(window, cx);
+        app.editor.recompute_plan_fast();
+
+        // Kick off initial binary probe asynchronously so the window never blocks on startup.
+        app.start_binary_probe(pending_params, true, window, cx);
 
         app.focus_handle.focus(window, cx);
         app.spawn_runner_poller(window, cx);
@@ -158,6 +119,8 @@ impl LlamaBayApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        use llamabay_core::binary::BinaryMode;
+
         let mut app = Self::build_skeleton(state_dir, AppState::default(), window, cx);
         let info = BinaryInfo {
             executable: PathBuf::from("/usr/local/bin/llama"),
@@ -165,9 +128,10 @@ impl LlamaBayApp {
             version_raw: "version: 1.2.0-dev (build 13499)".into(),
             version_short: "1.2.0-dev (build 13499)".into(),
         };
-        app.app_state.launcher.executable = info.executable.display().to_string();
-        let initial_params = app.app_state.params.clone();
+        app.editor.app_state.launcher.executable = info.executable.display().to_string();
+        let initial_params = app.editor.app_state.params.clone();
         app.apply_probed_binary(info, help_text, &initial_params, window, cx);
+        app.editor.recompute_plan_full(false);
         app.focus_handle.focus(window, cx);
         app
     }
@@ -178,26 +142,28 @@ impl LlamaBayApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_mode = AppThemeMode::parse(&app_state.theme);
         let locale = i18n::current_locale();
+        let view = ViewState::new(&app_state.theme, locale);
+        let editor = EditorState::new(state_dir, app_state);
 
         let exec_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx)
                 .placeholder(i18n::tr("launcher.executable_placeholder"));
-            if !app_state.launcher.executable.is_empty() {
-                s.set_value(app_state.launcher.executable.clone(), window, cx);
+            if !editor.app_state.launcher.executable.is_empty() {
+                s.set_value(editor.app_state.launcher.executable.clone(), window, cx);
             }
             s
         });
         let workdir_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx)
                 .placeholder(i18n::tr("launcher.working_dir_placeholder"));
-            if !app_state.launcher.working_dir.is_empty() {
-                s.set_value(app_state.launcher.working_dir.clone(), window, cx);
+            if !editor.app_state.launcher.working_dir.is_empty() {
+                s.set_value(editor.app_state.launcher.working_dir.clone(), window, cx);
             }
             s
         });
-        let initial_model = app_state
+        let initial_model = editor
+            .app_state
             .params
             .get("--model")
             .and_then(|v| v.as_str())
@@ -214,8 +180,8 @@ impl LlamaBayApp {
         let extra_args_input = cx.new(|cx| {
             let mut s =
                 InputState::new(window, cx).placeholder(i18n::tr("browser.extra_args_placeholder"));
-            if !app_state.launcher.extra_args.is_empty() {
-                s.set_value(app_state.launcher.extra_args.clone(), window, cx);
+            if !editor.app_state.launcher.extra_args.is_empty() {
+                s.set_value(editor.app_state.launcher.extra_args.clone(), window, cx);
             }
             s
         });
@@ -235,16 +201,17 @@ impl LlamaBayApp {
                 }
                 match ev {
                     InputEvent::Change => {
-                        this.app_state.launcher.executable = state.read(cx).value().to_string();
-                        this.binary_info = None;
-                        this.probe_error = None;
-                        this.recompute_derived_state();
-                        this.save_state_quietly();
-                        cx.notify();
+                        this.editor.app_state.launcher.executable =
+                            state.read(cx).value().to_string();
+                        this.editor.cancel_active_probe();
+                        this.editor.binary_info = None;
+                        this.editor.probe_error = None;
+                        this.view.is_probing_binary = false;
+                        this.on_config_edited(window, cx);
                     }
                     InputEvent::PressEnter { .. } | InputEvent::Blur
-                        if this.binary_info.is_none()
-                            && !this.app_state.launcher.executable.trim().is_empty() =>
+                        if this.editor.binary_info.is_none()
+                            && !this.editor.app_state.launcher.executable.trim().is_empty() =>
                     {
                         this.reprobe_binary(window, cx);
                     }
@@ -253,19 +220,20 @@ impl LlamaBayApp {
             }),
         );
 
-        subscriptions.push(
-            cx.subscribe_in(&workdir_input, window, |this, state, ev, _, cx| {
+        subscriptions.push(cx.subscribe_in(
+            &workdir_input,
+            window,
+            |this, state, ev, window, cx| {
                 if this.syncing_inputs {
                     return;
                 }
                 if matches!(ev, InputEvent::Change) {
-                    this.app_state.launcher.working_dir = state.read(cx).value().to_string();
-                    this.recompute_derived_state();
-                    this.save_state_quietly();
-                    cx.notify();
+                    this.editor.app_state.launcher.working_dir = state.read(cx).value().to_string();
+                    this.on_config_edited(window, cx);
+                    this.schedule_model_inspection(window, cx);
                 }
-            }),
-        );
+            },
+        ));
 
         subscriptions.push(
             cx.subscribe_in(&model_input, window, |this, state, ev, window, cx| {
@@ -279,9 +247,17 @@ impl LlamaBayApp {
                     }
                     InputEvent::PressEnter { .. } | InputEvent::Blur => {
                         let path = state.read(cx).value().trim().to_string();
-                        if !path.is_empty() && Path::new(&path).is_file() {
-                            AppState::record_recent(&mut this.app_state.recent_models, &path);
-                            this.save_state_quietly();
+                        if !path.is_empty()
+                            && this
+                                .editor
+                                .resolved_model_path()
+                                .is_some_and(|p| p.is_file())
+                        {
+                            AppState::record_recent(
+                                &mut this.editor.app_state.recent_models,
+                                &path,
+                            );
+                            this.schedule_save(window, cx);
                             cx.notify();
                         }
                     }
@@ -290,19 +266,19 @@ impl LlamaBayApp {
             }),
         );
 
-        subscriptions.push(
-            cx.subscribe_in(&extra_args_input, window, |this, state, ev, _, cx| {
+        subscriptions.push(cx.subscribe_in(
+            &extra_args_input,
+            window,
+            |this, state, ev, window, cx| {
                 if this.syncing_inputs {
                     return;
                 }
                 if matches!(ev, InputEvent::Change) {
-                    this.app_state.launcher.extra_args = state.read(cx).value().to_string();
-                    this.recompute_derived_state();
-                    this.save_state_quietly();
-                    cx.notify();
+                    this.editor.app_state.launcher.extra_args = state.read(cx).value().to_string();
+                    this.on_config_edited(window, cx);
                 }
-            }),
-        );
+            },
+        ));
 
         subscriptions.push(
             cx.subscribe_in(&search_input, window, |this, state, ev, _, cx| {
@@ -317,59 +293,21 @@ impl LlamaBayApp {
         subscriptions.push(
             cx.subscribe_in(&log_filter_input, window, |this, state, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.log_filter_query = state.read(cx).value().to_string();
+                    this.view.log_filter_query = state.read(cx).value().to_string();
                     cx.notify();
                 }
             }),
         );
 
-        let expanded_groups: HashSet<GroupId> = GroupId::ALL
-            .iter()
-            .copied()
-            .filter(|g| g.default_expanded())
-            .collect();
-
-        let catalog = Catalog::empty();
-        let endpoint = extract_endpoint_urls(&app_state.params, &catalog);
-
         Self {
             focus_handle: cx.focus_handle(),
-            state_dir,
-            app_state,
-            binary_info: None,
-            probe_error: None,
-            catalog,
-            flag_diff: FlagDiff::default(),
-            validation: ValidationReport::default(),
-            endpoint,
-            command_bash: String::new(),
-            command_powershell: String::new(),
-            gguf_summary: None,
-            sibling_mmproj: Vec::new(),
-            cached_devices: Vec::new(),
-            runner: LlamaServerRunner::new(),
-            server_state: ServerState::Stopped,
-            server_pid: None,
-            logs: Vec::new(),
-            auto_scroll: true,
+            editor,
+            view,
+            runtime: RuntimeState::new(),
             log_filter_input,
-            log_filter_query: String::new(),
             log_scroll: ScrollHandle::new(),
             main_scroll: ScrollHandle::new(),
-            theme_mode,
-            locale,
             search_input,
-            search_query: String::new(),
-            filter_mode: ParamFilter::All,
-            expanded_groups,
-            pre_search_expanded: None,
-            drawer_tab: DrawerTab::Logs,
-            shell_kind: if cfg!(windows) {
-                ShellKind::PowerShell
-            } else {
-                ShellKind::Bash
-            },
-            drawer_visible: true,
             exec_input,
             workdir_input,
             model_input,
@@ -389,49 +327,55 @@ impl LlamaBayApp {
                     .await;
                 let keep_going = this
                     .update_in(cx, |app, window, cx| {
-                        let events = app.runner.drain_events();
-                        if events.is_empty() {
+                        let events = app.runtime.runner.drain_events();
+                        let logs_changed = app.runtime.sync_logs_if_changed();
+                        if events.is_empty() && !logs_changed {
                             return;
                         }
+                        if logs_changed && app.view.auto_scroll {
+                            app.log_scroll.scroll_to_bottom();
+                        }
                         for ev in events {
+                            if app.runtime.active_run_id != 0
+                                && ev.run_id() != app.runtime.active_run_id
+                            {
+                                continue;
+                            }
                             match ev {
-                                RunnerEvent::StateChanged(st) => {
-                                    app.server_state = st;
+                                RunnerEvent::StateChanged { state, .. } => {
+                                    app.runtime.server_state = state;
                                 }
-                                RunnerEvent::LogLine(line) => {
-                                    if app.logs.len() >= llamabay_core::runner::MAX_LOG_LINES {
-                                        app.logs.remove(0);
-                                    }
-                                    app.logs.push(line);
-                                    if app.auto_scroll {
-                                        app.log_scroll.scroll_to_bottom();
-                                    }
+                                RunnerEvent::Pid { pid, .. } => {
+                                    app.runtime.server_pid = Some(pid);
                                 }
-                                RunnerEvent::Pid(pid) => {
-                                    app.server_pid = Some(pid);
-                                }
-                                RunnerEvent::HealthReady(url) => {
-                                    app.server_state = ServerState::Running;
+                                RunnerEvent::HealthReady { web_url, .. } => {
+                                    app.runtime.server_state = ServerState::Ready;
                                     window.push_notification(
                                         Notification::success(format!(
-                                            "{} — {url}",
+                                            "{} — {web_url}",
                                             i18n::tr("status.running")
                                         )),
                                         cx,
                                     );
                                 }
-                                RunnerEvent::HealthTimeout => {
-                                    app.server_state = ServerState::Running;
+                                RunnerEvent::HealthTimeout { message, .. } => {
+                                    app.runtime.server_state = ServerState::Unhealthy(message);
                                     window.push_notification(
-                                        Notification::warning(i18n::tr("status.running")),
+                                        Notification::warning(i18n::tr(
+                                            "notification.health_unhealthy",
+                                        )),
                                         cx,
                                     );
                                 }
-                                RunnerEvent::Exited(code) => {
-                                    app.server_pid = None;
+                                RunnerEvent::Exited { code, .. } => {
+                                    app.runtime.server_pid = None;
+                                    app.runtime.active_plan = None;
                                     if let Some(c) = code
                                         && c != 0
-                                        && matches!(app.server_state, ServerState::Failed(_))
+                                        && matches!(
+                                            app.runtime.server_state,
+                                            ServerState::Failed(_)
+                                        )
                                     {
                                         window.push_notification(
                                             Notification::error(format!(
@@ -441,6 +385,7 @@ impl LlamaBayApp {
                                             cx,
                                         );
                                     }
+                                    app.schedule_full_validation(window, cx);
                                 }
                             }
                         }
@@ -455,51 +400,141 @@ impl LlamaBayApp {
         .detach();
     }
 
-    /// Probe the currently configured executable and rebuild the parameter catalog.
+    /// Re-probe the currently configured executable asynchronously.
     pub fn reprobe_binary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reprobe_binary_with_params(None, window, cx);
+        self.start_binary_probe(None, false, window, cx);
     }
 
-    pub(crate) fn reprobe_binary_with_params(
+    pub(crate) fn start_binary_probe(
         &mut self,
         params_override: Option<ParamValues>,
+        auto_detect_if_empty: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let exe_text = self.app_state.launcher.executable.trim().to_string();
-        let Some(path) = resolve_executable(&exe_text) else {
-            self.binary_info = None;
-            self.probe_error = Some(i18n::tr("header.no_binary"));
+        self.editor.cancel_active_probe();
+        self.editor.probe_gen = self.editor.probe_gen.wrapping_add(1);
+        let my_gen = self.editor.probe_gen;
+
+        let exe_text = self.editor.app_state.launcher.executable.trim().to_string();
+        let sub_override = self.editor.app_state.launcher.subcommand_override.clone();
+
+        if exe_text.is_empty() && !auto_detect_if_empty {
+            self.editor.binary_info = None;
+            self.editor.probe_error = Some(i18n::tr("header.no_binary"));
+            self.view.is_probing_binary = false;
             if let Some(params) = params_override {
-                self.app_state.params = params;
+                self.editor.app_state.params = params;
             }
             self.sync_launcher_inputs(window, cx);
-            self.inspect_current_model();
-            self.recompute_derived_state();
+            self.editor.recompute_plan_fast();
+            self.schedule_full_validation(window, cx);
+            self.schedule_model_inspection(window, cx);
             cx.notify();
             return;
-        };
-
-        let sub_override = self.app_state.launcher.subcommand_override.as_deref();
-        match probe_binary(&path, sub_override) {
-            Ok((info, help_text)) => {
-                self.probe_error = None;
-                let source_params =
-                    params_override.unwrap_or_else(|| self.app_state.params.clone());
-                self.apply_probed_binary(info, &help_text, &source_params, window, cx);
-            }
-            Err(err) => {
-                self.binary_info = None;
-                self.probe_error = Some(err.message);
-                if let Some(params) = params_override {
-                    self.app_state.params = params;
-                }
-                self.sync_launcher_inputs(window, cx);
-                self.inspect_current_model();
-                self.recompute_derived_state();
-                cx.notify();
-            }
         }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.editor.probe_cancel = Some(cancel.clone());
+        self.editor.probe_error = None;
+        self.view.is_probing_binary = true;
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            enum ProbeOutcome {
+                Found(BinaryInfo, String),
+                NotFound,
+                Failed(String),
+                Cancelled,
+            }
+
+            let outcome = spawn_blocking_thread(cx.background_executor(), move || {
+                if exe_text.is_empty() {
+                    match detect_default_binary_with_options(DEFAULT_PROBE_TIMEOUT, Some(&cancel)) {
+                        Some((info, help)) => ProbeOutcome::Found(info, help),
+                        None if cancel.load(std::sync::atomic::Ordering::SeqCst) => {
+                            ProbeOutcome::Cancelled
+                        }
+                        None => ProbeOutcome::NotFound,
+                    }
+                } else {
+                    let expanded = expand_tilde(&exe_text);
+                    let Some(path) = resolve_executable(&expanded.to_string_lossy()) else {
+                        return ProbeOutcome::NotFound;
+                    };
+                    match probe_binary_with_options(
+                        &path,
+                        sub_override.as_deref(),
+                        DEFAULT_PROBE_TIMEOUT,
+                        Some(&cancel),
+                    ) {
+                        Ok((info, help)) => ProbeOutcome::Found(info, help),
+                        Err(err) if err.is_cancelled => ProbeOutcome::Cancelled,
+                        Err(err) => ProbeOutcome::Failed(err.message),
+                    }
+                }
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, window, cx| {
+                if app.editor.probe_gen != my_gen {
+                    return;
+                }
+                app.view.is_probing_binary = false;
+                app.editor.probe_cancel = None;
+
+                match outcome {
+                    ProbeOutcome::Cancelled => {}
+                    ProbeOutcome::Found(info, help_text) => {
+                        app.editor.probe_error = None;
+                        if app.editor.app_state.launcher.executable.trim().is_empty() {
+                            app.editor.app_state.launcher.executable =
+                                info.executable.display().to_string();
+                        }
+                        let mut merged_source = params_override.unwrap_or_else(|| {
+                            let mut combined = app.editor.app_state.preserved_unsupported.clone();
+                            combined.extend(app.editor.app_state.params.clone());
+                            combined
+                        });
+                        // Preserve any previously unsupported entries if not explicitly overridden
+                        for (k, v) in &app.editor.app_state.preserved_unsupported {
+                            merged_source.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                        app.apply_probed_binary(info, &help_text, &merged_source, window, cx);
+                    }
+                    ProbeOutcome::NotFound => {
+                        app.editor.binary_info = None;
+                        app.editor.probe_error =
+                            if app.editor.app_state.launcher.executable.trim().is_empty() {
+                                None
+                            } else {
+                                Some(i18n::tr("header.no_binary"))
+                            };
+                        if let Some(params) = params_override {
+                            app.editor.app_state.params = params;
+                        }
+                        app.sync_launcher_inputs(window, cx);
+                        app.editor.recompute_plan_fast();
+                        app.schedule_full_validation(window, cx);
+                        app.schedule_model_inspection(window, cx);
+                        cx.notify();
+                    }
+                    ProbeOutcome::Failed(msg) => {
+                        app.editor.binary_info = None;
+                        app.editor.probe_error = Some(msg);
+                        if let Some(params) = params_override {
+                            app.editor.app_state.params = params;
+                        }
+                        app.sync_launcher_inputs(window, cx);
+                        app.editor.recompute_plan_fast();
+                        app.schedule_full_validation(window, cx);
+                        app.schedule_model_inspection(window, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn apply_probed_binary(
@@ -514,32 +549,33 @@ impl LlamaBayApp {
         let (normalized, diff) = reconcile_with_catalog(
             source_params,
             &catalog,
-            &self.app_state.known_flags_snapshot,
+            &self.editor.app_state.known_flags_snapshot,
         );
 
-        self.app_state.params = normalized;
-        self.app_state.last_binary_version = Some(info.version_short.clone());
-        self.app_state.known_flags_snapshot = catalog.canonical_flags();
-        self.binary_info = Some(info);
-        self.catalog = catalog;
-        self.flag_diff = diff;
+        self.editor.app_state.params = normalized;
+        self.editor.app_state.preserved_unsupported = diff.unsupported.iter().cloned().collect();
+        self.editor.app_state.last_binary_version = Some(info.version_short.clone());
+        self.editor.app_state.known_flags_snapshot = catalog.canonical_flags();
+        self.editor.binary_info = Some(info);
+        self.editor.catalog = catalog;
+        self.editor.flag_diff = diff;
 
-        // Drop stale lazy input caches so controls re-sync cleanly to reconciled values.
         self.param_inputs.clear();
         self.param_sliders.clear();
 
         self.sync_launcher_inputs(window, cx);
-        self.inspect_current_model();
-        self.recompute_derived_state();
-        self.save_state_quietly();
+        self.editor.recompute_plan_fast();
+        self.schedule_full_validation(window, cx);
+        self.schedule_model_inspection(window, cx);
+        self.schedule_save(window, cx);
         cx.notify();
     }
 
     pub(crate) fn sync_launcher_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.syncing_inputs = true;
-        let exe = self.app_state.launcher.executable.clone();
-        let workdir = self.app_state.launcher.working_dir.clone();
-        let extra = self.app_state.launcher.extra_args.clone();
+        let exe = self.editor.app_state.launcher.executable.clone();
+        let workdir = self.editor.app_state.launcher.working_dir.clone();
+        let extra = self.editor.app_state.launcher.extra_args.clone();
         let model = self.get_param_text("--model");
 
         self.exec_input
@@ -553,72 +589,195 @@ impl LlamaBayApp {
         self.syncing_inputs = false;
     }
 
-    pub(crate) fn recompute_derived_state(&mut self) {
-        self.validation = validate_launch(
-            &self.app_state.launcher.executable,
-            &self.app_state.launcher.working_dir,
-            &self.catalog,
-            &self.app_state.params,
-            &self.app_state.launcher.extra_args,
-            ValidateOptions {
-                check_port: !self.runner.is_active(),
-                check_paths: true,
-            },
-        );
-        self.endpoint = extract_endpoint_urls(&self.app_state.params, &self.catalog);
+    /// Fast in-memory update + debounced background path/port validation + debounced save.
+    pub(crate) fn on_config_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.recompute_plan_fast();
+        self.schedule_full_validation(window, cx);
+        self.schedule_save(window, cx);
+        cx.notify();
+    }
 
-        let effective_bin = self.binary_info.clone().unwrap_or_else(|| BinaryInfo {
-            executable: PathBuf::from(if self.app_state.launcher.executable.trim().is_empty() {
-                "llama-server"
-            } else {
-                self.app_state.launcher.executable.trim()
-            }),
-            mode: match self.app_state.launcher.subcommand_override.as_deref() {
-                Some(s) if !s.trim().is_empty() && !s.eq_ignore_ascii_case("none") => {
-                    BinaryMode::UnifiedSubcommand(s.trim().to_string())
+    /// Schedule debounced (300ms) off-thread path and TCP port validation.
+    pub(crate) fn schedule_full_validation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.validate_gen = self.editor.validate_gen.wrapping_add(1);
+        let my_gen = self.editor.validate_gen;
+
+        let exe = self.editor.app_state.launcher.executable.clone();
+        let wd = self.editor.app_state.launcher.working_dir.clone();
+        let catalog = self.editor.catalog.clone();
+        let params = self.editor.app_state.params.clone();
+        let extra = self.editor.app_state.launcher.extra_args.clone();
+        let check_port = !self.runtime.runner.is_active();
+
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+
+            let still_current = this
+                .read_with(cx, |app, _| app.editor.validate_gen == my_gen)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
+            let report = spawn_blocking_thread(cx.background_executor(), move || {
+                validate_launch(
+                    &exe,
+                    &wd,
+                    &catalog,
+                    &params,
+                    &extra,
+                    ValidateOptions {
+                        check_port,
+                        check_paths: true,
+                    },
+                )
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, _, cx| {
+                if app.editor.validate_gen != my_gen {
+                    return;
                 }
-                _ => BinaryMode::Standalone,
-            },
-            version_raw: String::new(),
-            version_short: String::new(),
-        });
+                app.editor.draft_plan = app.editor.draft_plan.clone().with_validation(report);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 
-        match build_argv(
-            &effective_bin,
-            &self.catalog,
-            &self.app_state.params,
-            &self.app_state.launcher.extra_args,
-        ) {
-            Ok(argv) => {
-                self.command_bash = format_command_bash(&argv);
-                self.command_powershell = format_command_powershell(&argv);
-            }
-            Err(err) => {
-                let msg = format!("# {}", err.message);
-                self.command_bash = msg.clone();
-                self.command_powershell = msg;
-            }
-        }
+    /// Schedule debounced (500ms) off-thread atomic persistence of sanitized `AppState`.
+    pub(crate) fn schedule_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.dirty_save = true;
+        self.editor.save_gen = self.editor.save_gen.wrapping_add(1);
+        let my_gen = self.editor.save_gen;
+
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+
+            let snapshot = this
+                .read_with(cx, |app, _| {
+                    if app.editor.save_gen != my_gen || !app.editor.dirty_save {
+                        return None;
+                    }
+                    Some((
+                        app.editor.state_dir.clone(),
+                        app.editor.app_state.clone(),
+                        app.editor.catalog.clone(),
+                    ))
+                })
+                .ok()
+                .flatten();
+
+            let Some((state_dir, state_clone, catalog_clone)) = snapshot else {
+                return;
+            };
+
+            let save_res = spawn_blocking_thread(cx.background_executor(), move || {
+                state_clone
+                    .save_to_dir(&state_dir, &catalog_clone)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, window, cx| match save_res {
+                Ok(()) => {
+                    if app.editor.save_gen == my_gen {
+                        app.editor.dirty_save = false;
+                    }
+                    app.editor.last_save_error = None;
+                }
+                Err(err) => {
+                    if app.editor.last_save_error.as_deref() != Some(err.as_str()) {
+                        app.editor.last_save_error = Some(err.clone());
+                        window.push_notification(
+                            Notification::warning(i18n::tr_fmt(
+                                "notification.save_failed",
+                                &[("error", &err)],
+                            )),
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Inspect the currently selected GGUF file & sibling `mmproj` candidates on a background thread.
+    pub(crate) fn schedule_model_inspection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.model_gen = self.editor.model_gen.wrapping_add(1);
+        let my_gen = self.editor.model_gen;
+
+        let Some(path) = self.editor.resolved_model_path() else {
+            self.editor.gguf_summary = None;
+            self.editor.sibling_mmproj.clear();
+            self.view.is_inspecting_model = false;
+            return;
+        };
+
+        self.view.is_inspecting_model = true;
+        let cached_entry = self.editor.model_cache.get(&path).cloned();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = spawn_blocking_thread(cx.background_executor(), move || {
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    return (path, None, llamabay_core::gguf::ModelInspection::default());
+                };
+                if !meta.is_file() {
+                    return (path, None, llamabay_core::gguf::ModelInspection::default());
+                }
+                let key = (meta.len(), meta.modified().ok());
+                if let Some((cached_key, cached_insp)) = cached_entry
+                    && cached_key == key
+                {
+                    return (path, Some(key), cached_insp);
+                }
+                let insp = inspect_model_file(&path);
+                (path, Some(key), insp)
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, _, cx| {
+                if app.editor.model_gen != my_gen {
+                    return;
+                }
+                app.view.is_inspecting_model = false;
+                let (path, maybe_key, insp) = result;
+                if let Some(key) = maybe_key {
+                    app.editor.model_cache.insert(path, (key, insp.clone()));
+                }
+                app.editor.gguf_summary = insp.summary;
+                app.editor.sibling_mmproj = insp.sibling_mmproj;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn get_param_text(&self, flag: &str) -> String {
-        let key = self.catalog.resolve_flag(flag).unwrap_or(flag);
-        self.app_state
-            .params
-            .get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
+        self.editor.get_param_text(flag)
     }
 
     pub(crate) fn is_param_modified(&self, spec: &ParamSpec) -> bool {
-        let current = self.app_state.params.get(&spec.canonical_flag);
-        match (&spec.initial, current) {
-            (None, None) => false,
-            (None, Some(v)) => !v.is_empty(),
-            (Some(init), None) => !init.is_empty(),
-            (Some(init), Some(cur)) => init != cur,
+        self.editor.is_param_modified(spec)
+    }
+
+    pub(crate) fn effective_endpoint(&self) -> &EndpointInfo {
+        if self.runtime.server_state.is_active()
+            && let Some(plan) = &self.runtime.active_plan
+        {
+            return &plan.endpoint;
         }
+        &self.editor.draft_plan.endpoint
     }
 
     pub(crate) fn set_param_value(
@@ -628,9 +787,11 @@ impl LlamaBayApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut model_changed = false;
         match value {
             Some(v) if !v.is_empty() || matches!(v, ParamValue::Bool(_)) => {
-                self.app_state
+                self.editor
+                    .app_state
                     .params
                     .insert(canonical_flag.to_string(), v.clone());
                 if canonical_flag == "--model"
@@ -640,25 +801,27 @@ impl LlamaBayApp {
                     self.model_input
                         .update(cx, |s, cx| s.set_value(p.to_string(), window, cx));
                     self.syncing_inputs = false;
-                    self.inspect_current_model();
+                    model_changed = true;
                 }
             }
             _ => {
-                self.app_state.params.remove(canonical_flag);
+                self.editor.app_state.params.remove(canonical_flag);
                 if canonical_flag == "--model" {
                     self.syncing_inputs = true;
                     self.model_input
                         .update(cx, |s, cx| s.set_value(String::new(), window, cx));
                     self.syncing_inputs = false;
-                    self.gguf_summary = None;
-                    self.sibling_mmproj.clear();
+                    self.editor.gguf_summary = None;
+                    self.editor.sibling_mmproj.clear();
+                    model_changed = true;
                 }
             }
         }
 
-        self.recompute_derived_state();
-        self.save_state_quietly();
-        cx.notify();
+        self.on_config_edited(window, cx);
+        if model_changed {
+            self.schedule_model_inspection(window, cx);
+        }
     }
 
     pub(crate) fn set_model_path(
@@ -668,30 +831,29 @@ impl LlamaBayApp {
         cx: &mut Context<Self>,
     ) {
         let model_flag = self
+            .editor
             .catalog
             .resolve_flag("--model")
             .unwrap_or("--model")
             .to_string();
         let trimmed = path.trim().to_string();
         if trimmed.is_empty() {
-            self.app_state.params.remove(&model_flag);
-            self.gguf_summary = None;
-            self.sibling_mmproj.clear();
+            self.editor.app_state.params.remove(&model_flag);
+            self.editor.gguf_summary = None;
+            self.editor.sibling_mmproj.clear();
         } else {
-            self.app_state
+            self.editor
+                .app_state
                 .params
                 .insert(model_flag.clone(), ParamValue::Text(trimmed.clone()));
-            self.inspect_current_model();
         }
-        // Keep the param row input synced if already instantiated
         if let Some(inp) = self.param_inputs.get(&model_flag).cloned() {
             self.syncing_inputs = true;
             inp.update(cx, |s, cx| s.set_value(trimmed, window, cx));
             self.syncing_inputs = false;
         }
-        self.recompute_derived_state();
-        self.save_state_quietly();
-        cx.notify();
+        self.on_config_edited(window, cx);
+        self.schedule_model_inspection(window, cx);
     }
 
     pub(crate) fn apply_mmproj_path(
@@ -701,6 +863,7 @@ impl LlamaBayApp {
         cx: &mut Context<Self>,
     ) {
         let mmproj_flag = self
+            .editor
             .catalog
             .resolve_flag("--mmproj")
             .unwrap_or("--mmproj")
@@ -719,41 +882,26 @@ impl LlamaBayApp {
         }
     }
 
-    pub(crate) fn inspect_current_model(&mut self) {
-        let model_path_str = self.get_param_text("--model");
-        if model_path_str.is_empty() {
-            self.gguf_summary = None;
-            self.sibling_mmproj.clear();
-            return;
-        }
-        let path = PathBuf::from(&model_path_str);
-        if path.is_file() {
-            self.gguf_summary = read_gguf_summary(&path).ok();
-            self.sibling_mmproj = find_sibling_mmproj(&path);
-        } else {
-            self.gguf_summary = None;
-            self.sibling_mmproj.clear();
-        }
-    }
-
-    pub(crate) fn reset_param(
+    fn reset_param_inner(
         &mut self,
         canonical_flag: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let init = self
+            .editor
             .catalog
             .get(canonical_flag)
             .and_then(|s| s.initial.clone());
         match &init {
             Some(v) => {
-                self.app_state
+                self.editor
+                    .app_state
                     .params
                     .insert(canonical_flag.to_string(), v.clone());
             }
             None => {
-                self.app_state.params.remove(canonical_flag);
+                self.editor.app_state.params.remove(canonical_flag);
             }
         }
         if let Some(inp) = self.param_inputs.get(canonical_flag).cloned() {
@@ -768,6 +916,7 @@ impl LlamaBayApp {
         }
         if let Some(sl) = self.param_sliders.get(canonical_flag).cloned() {
             let default_num = self
+                .editor
                 .catalog
                 .get(canonical_flag)
                 .and_then(|s| s.default_display.as_deref())
@@ -782,12 +931,24 @@ impl LlamaBayApp {
             self.model_input
                 .update(cx, |s, cx| s.set_value(String::new(), window, cx));
             self.syncing_inputs = false;
-            self.gguf_summary = None;
-            self.sibling_mmproj.clear();
+            self.editor.gguf_summary = None;
+            self.editor.sibling_mmproj.clear();
+            return true;
         }
-        self.recompute_derived_state();
-        self.save_state_quietly();
-        cx.notify();
+        false
+    }
+
+    pub(crate) fn reset_param(
+        &mut self,
+        canonical_flag: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model_changed = self.reset_param_inner(canonical_flag, window, cx);
+        self.on_config_edited(window, cx);
+        if model_changed {
+            self.schedule_model_inspection(window, cx);
+        }
     }
 
     pub(crate) fn reset_group(
@@ -797,53 +958,38 @@ impl LlamaBayApp {
         cx: &mut Context<Self>,
     ) {
         let flags: Vec<String> = self
+            .editor
             .catalog
             .params_in_group(group)
             .into_iter()
             .map(|p| p.canonical_flag.clone())
             .collect();
+        let mut model_changed = false;
         for f in flags {
-            self.reset_param(&f, window, cx);
+            if self.reset_param_inner(&f, window, cx) {
+                model_changed = true;
+            }
+        }
+        self.on_config_edited(window, cx);
+        if model_changed {
+            self.schedule_model_inspection(window, cx);
         }
     }
 
     pub(crate) fn reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.app_state.params = self.catalog.default_values();
-        self.app_state.launcher.extra_args.clear();
+        self.editor.app_state.params = self.editor.catalog.default_values();
+        self.editor.app_state.preserved_unsupported.clear();
+        self.editor.app_state.launcher.extra_args.clear();
         self.param_inputs.clear();
         self.param_sliders.clear();
-        self.flag_diff.unsupported.clear();
+        self.editor.flag_diff.unsupported.clear();
         self.sync_launcher_inputs(window, cx);
-        self.inspect_current_model();
-        self.recompute_derived_state();
-        self.save_state_quietly();
-        cx.notify();
+        self.on_config_edited(window, cx);
+        self.schedule_model_inspection(window, cx);
     }
 
     pub(crate) fn update_search_query(&mut self, query: String) {
-        let was_empty = self.search_query.trim().is_empty();
-        let now_empty = query.trim().is_empty();
-        self.search_query = query;
-
-        if was_empty && !now_empty {
-            self.pre_search_expanded = Some(self.expanded_groups.clone());
-        }
-
-        if now_empty {
-            if let Some(prev) = self.pre_search_expanded.take() {
-                self.expanded_groups = prev;
-            }
-        } else {
-            let q = self.search_query.trim().to_ascii_lowercase();
-            let matching_groups: HashSet<GroupId> = self
-                .catalog
-                .params
-                .iter()
-                .filter(|p| p.matches_query(&q))
-                .map(|p| p.group)
-                .collect();
-            self.expanded_groups = matching_groups;
-        }
+        self.view.update_search_query(query, &self.editor.catalog);
     }
 
     pub(crate) fn ensure_param_input(
@@ -862,6 +1008,7 @@ impl LlamaBayApp {
             .map(|d| i18n::tr_fmt("browser.default_prefix", &[("value", d)]))
             .unwrap_or_else(|| spec.canonical_flag.clone());
         let initial_text = self
+            .editor
             .app_state
             .params
             .get(&flag)
@@ -916,6 +1063,7 @@ impl LlamaBayApp {
         let step = spec.step.unwrap_or(0.05) as f32;
         let decimals = spec.decimals as usize;
         let current = self
+            .editor
             .app_state
             .params
             .get(&flag)
@@ -953,111 +1101,238 @@ impl LlamaBayApp {
 
     pub(crate) fn start_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Idempotent guard: ignore duplicate start triggers (e.g. repeated F5) while active.
-        if self.runner.is_active()
-            || matches!(
-                self.server_state,
-                ServerState::Starting | ServerState::Running | ServerState::Stopping
-            )
+        if self.runtime.runner.is_active()
+            || self.runtime.server_state.is_active()
+            || self.view.is_starting_launch
+            || self.view.is_probing_binary
         {
             return;
         }
 
-        self.recompute_derived_state();
-        if !self.validation.is_ok() {
-            self.drawer_visible = true;
-            self.drawer_tab = DrawerTab::StatusApi;
-            if let Some(first) = self.validation.errors.first() {
-                window.push_notification(Notification::error(first.message.clone()), cx);
-            }
-            cx.notify();
-            return;
-        }
-
-        let Some(binary) = self.binary_info.clone() else {
+        let Some(binary) = self.editor.binary_info.clone() else {
             window.push_notification(Notification::error(i18n::tr("header.no_binary")), cx);
             return;
         };
-        let resolved_exe = resolve_executable(self.app_state.launcher.executable.trim());
-        if resolved_exe.as_deref() != Some(binary.executable.as_path()) {
-            self.binary_info = None;
-            window.push_notification(Notification::error(i18n::tr("header.no_binary")), cx);
-            cx.notify();
-            return;
-        }
 
-        let argv = match build_argv(
-            &binary,
-            &self.catalog,
-            &self.app_state.params,
-            &self.app_state.launcher.extra_args,
-        ) {
-            Ok(a) => a,
-            Err(err) => {
-                window.push_notification(Notification::error(err.message), cx);
-                return;
-            }
-        };
+        let exe_input = self.editor.app_state.launcher.executable.clone();
+        let sub_override = self.editor.app_state.launcher.subcommand_override.clone();
+        let wd_input = self.editor.app_state.launcher.working_dir.clone();
+        let catalog = self.editor.catalog.clone();
+        let params = self.editor.app_state.params.clone();
+        let extra = self.editor.app_state.launcher.extra_args.clone();
 
-        let mut req = LaunchRequest::new(argv);
-        let wd = self.app_state.launcher.working_dir.trim();
-        if !wd.is_empty() {
-            req.working_dir = Some(PathBuf::from(wd));
-        }
-        req.health_url = Some(self.endpoint.health_url.clone());
-        req.web_url = Some(self.endpoint.web_url.clone());
-
-        self.logs.clear();
-        self.runner.clear_logs();
-        self.drawer_visible = true;
-        self.drawer_tab = DrawerTab::Logs;
-
-        match self.runner.start(req) {
-            Ok(pid) => {
-                self.server_pid = Some(pid);
-                self.server_state = ServerState::Starting;
-                let model = self.get_param_text("--model");
-                if !model.is_empty() {
-                    AppState::record_recent(&mut self.app_state.recent_models, &model);
-                }
-                let mmproj = self.get_param_text("--mmproj");
-                if !mmproj.is_empty() {
-                    AppState::record_recent(&mut self.app_state.recent_mmproj, &mmproj);
-                }
-                let draft = self.get_param_text("--model-draft");
-                if !draft.is_empty() {
-                    AppState::record_recent(&mut self.app_state.recent_drafts, &draft);
-                }
-                self.save_state_quietly();
-            }
-            Err(err) => {
-                self.server_state = ServerState::Failed(err.clone());
-                window.push_notification(Notification::error(err), cx);
-            }
-        }
+        self.view.is_starting_launch = true;
         cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let verified_plan = spawn_blocking_thread(cx.background_executor(), move || {
+                let expanded_exe = expand_tilde(exe_input.trim());
+                let resolved_exe = resolve_executable(&expanded_exe.to_string_lossy());
+                if resolved_exe.as_deref() != Some(binary.executable.as_path()) {
+                    return Err(i18n::tr("header.no_binary"));
+                }
+                let plan = LaunchPlan::build(
+                    Some(&binary),
+                    &exe_input,
+                    sub_override.as_deref(),
+                    &wd_input,
+                    &catalog,
+                    &params,
+                    &extra,
+                    ValidateOptions {
+                        check_port: true,
+                        check_paths: true,
+                    },
+                );
+                Ok(plan)
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.view.is_starting_launch = false;
+                if app.runtime.runner.is_active() || app.runtime.server_state.is_active() {
+                    return;
+                }
+
+                let plan = match verified_plan {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        app.editor.binary_info = None;
+                        window.push_notification(Notification::error(msg), cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+
+                app.editor.draft_plan = plan.clone();
+                if !plan.validation.is_ok() {
+                    app.view.drawer_visible = true;
+                    app.view.drawer_tab = DrawerTab::StatusApi;
+                    if let Some(first) = plan.validation.errors.first() {
+                        window.push_notification(Notification::error(first.message.clone()), cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                if plan.argv.is_empty() {
+                    window.push_notification(Notification::error(i18n::tr("header.no_binary")), cx);
+                    cx.notify();
+                    return;
+                }
+
+                app.runtime.clear_logs();
+                app.view.drawer_visible = true;
+                app.view.drawer_tab = DrawerTab::Logs;
+
+                match app.runtime.runner.start(plan.to_launch_request()) {
+                    Ok(pid) => {
+                        app.runtime.server_pid = Some(pid);
+                        app.runtime.active_run_id = app.runtime.runner.current_run_id();
+                        app.runtime.server_state = ServerState::Starting;
+                        app.runtime.active_plan = Some(plan);
+
+                        let model = app.get_param_text("--model");
+                        if !model.is_empty() {
+                            AppState::record_recent(
+                                &mut app.editor.app_state.recent_models,
+                                &model,
+                            );
+                        }
+                        let mmproj = app.get_param_text("--mmproj");
+                        if !mmproj.is_empty() {
+                            AppState::record_recent(
+                                &mut app.editor.app_state.recent_mmproj,
+                                &mmproj,
+                            );
+                        }
+                        let draft = app.get_param_text("--model-draft");
+                        if !draft.is_empty() {
+                            AppState::record_recent(
+                                &mut app.editor.app_state.recent_drafts,
+                                &draft,
+                            );
+                        }
+                        app.schedule_save(window, cx);
+                    }
+                    Err(err) => {
+                        app.runtime.server_state = ServerState::Failed(err.clone());
+                        window.push_notification(Notification::error(err), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    pub(crate) fn stop_server(&mut self, cx: &mut Context<Self>) {
-        self.runner.stop();
-        self.server_state = ServerState::Stopped;
-        self.server_pid = None;
-        self.recompute_derived_state();
+    /// Gracefully stop the running server without blocking the UI thread.
+    pub(crate) fn stop_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.runtime.server_state,
+            ServerState::Stopped | ServerState::Stopping
+        ) && !self.runtime.runner.is_active()
+        {
+            return;
+        }
+
+        let handle = self.runtime.runner.begin_stop(Duration::from_secs(3));
+        self.runtime.server_state = ServerState::Stopping;
         cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(h) = handle {
+                spawn_blocking_thread(cx.background_executor(), move || {
+                    let _ = h.join();
+                })
+                .await;
+            }
+            let _ = this.update_in(cx, |app, window, cx| {
+                if !app.runtime.runner.is_active() {
+                    app.runtime.server_state = ServerState::Stopped;
+                    app.runtime.server_pid = None;
+                    app.runtime.active_plan = None;
+                    app.schedule_full_validation(window, cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn retry_health_check(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.runtime.server_state, ServerState::Unhealthy(_)) {
+            return;
+        }
+        let Some(plan) = self.runtime.active_plan.clone() else {
+            return;
+        };
+        if self.runtime.runner.retry_health_check(
+            plan.endpoint.health_url,
+            plan.endpoint.web_url,
+            Duration::from_secs(180),
+        ) {
+            self.runtime.server_state = ServerState::Loading;
+            cx.notify();
+        }
+    }
+
+    /// Handle window close asynchronously so stopping a child or flushing state never freezes UI.
+    pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.runtime.runner.is_active() && !self.editor.dirty_save {
+            return true;
+        }
+        if self.view.is_closing {
+            return true;
+        }
+
+        self.view.is_closing = true;
+        let stop_handle = self.runtime.runner.begin_stop(Duration::from_millis(1_500));
+        if stop_handle.is_some() {
+            self.runtime.server_state = ServerState::Stopping;
+        }
+        let save_payload = if self.editor.dirty_save {
+            Some((
+                self.editor.state_dir.clone(),
+                self.editor.app_state.clone(),
+                self.editor.catalog.clone(),
+            ))
+        } else {
+            None
+        };
+
+        cx.spawn_in(window, async move |this, cx| {
+            spawn_blocking_thread(cx.background_executor(), move || {
+                if let Some((dir, state, catalog)) = save_payload {
+                    let _ = state.save_to_dir(&dir, &catalog);
+                }
+                if let Some(h) = stop_handle {
+                    let _ = h.join();
+                }
+            })
+            .await;
+
+            let _ = this.update_in(cx, |app, window, _| {
+                app.editor.dirty_save = false;
+                window.remove_window();
+            });
+        })
+        .detach();
+
+        cx.notify();
+        false
     }
 
     pub(crate) fn toggle_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = if self.locale == "zh-CN" {
+        let next = if self.view.locale == "zh-CN" {
             "en"
         } else {
             "zh-CN"
         };
         i18n::set_locale(next);
-        self.locale = next.to_string();
-        self.app_state.locale = Some(self.locale.clone());
+        self.view.locale = next.to_string();
+        self.editor.app_state.locale = Some(self.view.locale.clone());
         self.refresh_input_placeholders(window, cx);
-        self.recompute_derived_state();
-        self.save_state_quietly();
-        cx.notify();
+        self.on_config_edited(window, cx);
     }
 
     pub(crate) fn refresh_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1081,6 +1356,7 @@ impl LlamaBayApp {
         });
         for (flag, input) in &self.param_inputs {
             let placeholder = self
+                .editor
                 .catalog
                 .get(flag)
                 .and_then(|spec| spec.default_display.as_deref())
@@ -1093,10 +1369,10 @@ impl LlamaBayApp {
     }
 
     pub(crate) fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme_mode = self.theme_mode.next();
-        self.theme_mode.apply(window, cx);
-        self.app_state.theme = self.theme_mode.as_str().to_string();
-        self.save_state_quietly();
+        self.view.theme_mode = self.view.theme_mode.next();
+        self.view.theme_mode.apply(window, cx);
+        self.editor.app_state.theme = self.view.theme_mode.as_str().to_string();
+        self.schedule_save(window, cx);
         cx.notify();
     }
 
@@ -1131,56 +1407,68 @@ impl LlamaBayApp {
         .detach();
     }
 
-    pub(crate) fn apply_preset_from_path(
-        &mut self,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let preset = PresetFile::load(path).map_err(|e| e.to_string())?;
-        self.apply_preset(preset, window, cx);
-        Ok(())
+    pub(crate) fn preset_has_foreign_executable(&self, preset: &PresetFile) -> bool {
+        let preset_exe = preset.launcher.executable.trim();
+        if preset_exe.is_empty() {
+            return false;
+        }
+        let current_exe = self.editor.app_state.launcher.executable.trim();
+        if current_exe == preset_exe {
+            return false;
+        }
+        let preset_resolved = resolve_executable(&expand_tilde(preset_exe).to_string_lossy());
+        let current_resolved = self
+            .editor
+            .binary_info
+            .as_ref()
+            .map(|b| b.executable.clone())
+            .or_else(|| resolve_executable(&expand_tilde(current_exe).to_string_lossy()));
+        match (preset_resolved, current_resolved) {
+            (Some(a), Some(b)) => a != b,
+            _ => true,
+        }
     }
 
     pub(crate) fn apply_preset(
         &mut self,
         preset: PresetFile,
+        allow_executable_switch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prev_exe = self.app_state.launcher.executable.trim().to_string();
-        let prev_sub = self.app_state.launcher.subcommand_override.clone();
+        let prev_exe = self.editor.app_state.launcher.executable.trim().to_string();
+        let prev_sub = self.editor.app_state.launcher.subcommand_override.clone();
 
-        if !preset.launcher.executable.trim().is_empty() {
-            self.app_state.launcher.executable = preset.launcher.executable;
+        if allow_executable_switch && !preset.launcher.executable.trim().is_empty() {
+            self.editor.app_state.launcher.executable = preset.launcher.executable;
+            self.editor.app_state.launcher.subcommand_override =
+                preset.launcher.subcommand_override;
         }
-        self.app_state.launcher.subcommand_override = preset.launcher.subcommand_override;
-        self.app_state.launcher.working_dir = preset.launcher.working_dir;
-        self.app_state.launcher.extra_args = preset.launcher.extra_args;
+        self.editor.app_state.launcher.working_dir = preset.launcher.working_dir;
+        self.editor.app_state.launcher.extra_args = preset.launcher.extra_args;
 
-        let exe_changed = self.app_state.launcher.executable.trim() != prev_exe
-            || self.app_state.launcher.subcommand_override != prev_sub;
+        let exe_changed = self.editor.app_state.launcher.executable.trim() != prev_exe
+            || self.editor.app_state.launcher.subcommand_override != prev_sub;
 
-        if exe_changed || self.binary_info.is_none() {
-            self.binary_info = None;
-            self.reprobe_binary_with_params(Some(preset.params), window, cx);
+        if (allow_executable_switch && exe_changed) || self.editor.binary_info.is_none() {
+            self.editor.binary_info = None;
+            self.start_binary_probe(Some(preset.params), false, window, cx);
             return;
         }
 
         let (normalized, diff) = reconcile_with_catalog(
             &preset.params,
-            &self.catalog,
-            &self.app_state.known_flags_snapshot,
+            &self.editor.catalog,
+            &self.editor.app_state.known_flags_snapshot,
         );
-        self.app_state.params = normalized;
-        self.flag_diff = diff;
+        self.editor.app_state.params = normalized;
+        self.editor.app_state.preserved_unsupported = diff.unsupported.iter().cloned().collect();
+        self.editor.flag_diff = diff;
         self.param_inputs.clear();
         self.param_sliders.clear();
         self.sync_launcher_inputs(window, cx);
-        self.inspect_current_model();
-        self.recompute_derived_state();
-        self.save_state_quietly();
-        cx.notify();
+        self.on_config_edited(window, cx);
+        self.schedule_model_inspection(window, cx);
     }
 
     pub(crate) fn move_unsupported_to_extra(
@@ -1189,7 +1477,7 @@ impl LlamaBayApp {
         cx: &mut Context<Self>,
     ) {
         let mut additions = Vec::new();
-        for (flag, val) in self.flag_diff.unsupported.drain(..) {
+        for (flag, val) in self.editor.flag_diff.unsupported.drain(..) {
             match val {
                 ParamValue::Bool(true) => additions.push(flag),
                 ParamValue::Bool(false) => {}
@@ -1208,46 +1496,48 @@ impl LlamaBayApp {
                 _ => {}
             }
         }
+        self.editor.app_state.preserved_unsupported.clear();
         if !additions.is_empty() {
-            if !self.app_state.launcher.extra_args.trim().is_empty() {
-                self.app_state.launcher.extra_args.push(' ');
+            if !self.editor.app_state.launcher.extra_args.trim().is_empty() {
+                self.editor.app_state.launcher.extra_args.push(' ');
             }
-            self.app_state
+            self.editor
+                .app_state
                 .launcher
                 .extra_args
                 .push_str(&additions.join(" "));
             self.sync_launcher_inputs(window, cx);
-            self.recompute_derived_state();
-            self.save_state_quietly();
         }
+        self.on_config_edited(window, cx);
+    }
+
+    pub(crate) fn clear_unsupported_flags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.flag_diff.unsupported.clear();
+        self.editor.app_state.preserved_unsupported.clear();
+        self.schedule_save(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn clear_unsupported_flags(&mut self, cx: &mut Context<Self>) {
-        self.flag_diff.unsupported.clear();
-        self.save_state_quietly();
-        cx.notify();
-    }
-
-    pub(crate) fn save_state_quietly(&self) {
-        let _ = self.app_state.save_to_dir(&self.state_dir, &self.catalog);
-    }
-
+    /// Masked command preview (secrets replaced with `***`). Used for display and default copy.
     pub(crate) fn current_command_preview(&self) -> &str {
-        match self.shell_kind {
-            ShellKind::Bash => &self.command_bash,
-            ShellKind::PowerShell => &self.command_powershell,
+        match self.view.shell_kind {
+            ShellKind::Bash => &self.editor.draft_plan.command_bash_redacted,
+            ShellKind::PowerShell => &self.editor.draft_plan.command_powershell_redacted,
         }
     }
 
-    pub(crate) fn shutdown(&mut self) {
-        self.save_state_quietly();
-        self.runner.stop();
+    /// Full unmasked command string. Used only when the user explicitly requests full copy.
+    pub(crate) fn current_command_full(&self) -> &str {
+        match self.view.shell_kind {
+            ShellKind::Bash => &self.editor.draft_plan.command_bash_full,
+            ShellKind::PowerShell => &self.editor.draft_plan.command_powershell_full,
+        }
     }
 
     pub(crate) fn visible_param_count(&self) -> usize {
-        let q = self.search_query.trim().to_ascii_lowercase();
-        self.catalog
+        let q = self.view.search_query.trim().to_ascii_lowercase();
+        self.editor
+            .catalog
             .params
             .iter()
             .filter(|spec| self.param_passes_filter(spec, &q))
@@ -1255,30 +1545,32 @@ impl LlamaBayApp {
     }
 
     pub(crate) fn param_passes_filter(&self, spec: &ParamSpec, query_lower: &str) -> bool {
-        if !spec.is_applicable(&self.app_state.params, &self.catalog) {
+        if !spec.is_applicable(&self.editor.app_state.params, &self.editor.catalog) {
             return false;
         }
         if !spec.matches_query(query_lower) {
             return false;
         }
-        match self.filter_mode {
+        match self.view.filter_mode {
             ParamFilter::All => true,
             ParamFilter::Modified => self.is_param_modified(spec),
             ParamFilter::Warnings => {
                 let flag = &spec.canonical_flag;
                 spec.dangerous
                     || self
+                        .editor
+                        .draft_plan
                         .validation
                         .errors
                         .iter()
-                        .chain(self.validation.warnings.iter())
+                        .chain(self.editor.draft_plan.validation.warnings.iter())
                         .any(|i| i.focus_key.as_deref() == Some(flag.as_str()))
             }
         }
     }
 
     pub(crate) fn active_values(&self) -> &ParamValues {
-        &self.app_state.params
+        &self.editor.app_state.params
     }
 
     pub(crate) fn is_always_emitted(&self, spec: &ParamSpec) -> bool {
@@ -1288,7 +1580,14 @@ impl LlamaBayApp {
 
 impl Drop for LlamaBayApp {
     fn drop(&mut self) {
-        self.runner.stop();
+        self.editor.cancel_active_probe();
+        if self.editor.dirty_save {
+            let _ = self
+                .editor
+                .app_state
+                .save_to_dir(&self.editor.state_dir, &self.editor.catalog);
+        }
+        self.runtime.runner.stop();
     }
 }
 
@@ -1312,7 +1611,7 @@ impl Render for LlamaBayApp {
                     .child(self.render_param_browser(window, cx)),
             );
 
-        let body: gpui_kit::AnyElement = if self.drawer_visible {
+        let body: gpui_kit::AnyElement = if self.view.drawer_visible {
             let drawer = self.render_log_drawer(window, cx);
             v_resizable("main-split")
                 .child(resizable_panel().child(top_content))
@@ -1333,15 +1632,14 @@ impl Render for LlamaBayApp {
             .on_action(cx.listener(|this, _: &StartServer, window, cx| {
                 this.start_server(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &StopServer, _, cx| {
-                this.stop_server(cx);
+            .on_action(cx.listener(|this, _: &StopServer, window, cx| {
+                this.stop_server(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.search_input.focus_handle(cx).focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ClearLogs, _, cx| {
-                this.logs.clear();
-                this.runner.clear_logs();
+                this.runtime.clear_logs();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CopyCommand, window, cx| {

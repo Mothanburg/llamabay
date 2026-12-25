@@ -8,7 +8,7 @@ use rust_i18n::t;
 
 use crate::binary::resolve_executable;
 use crate::catalog::{Catalog, ParamSpec, ParamValue, ParamValues};
-use crate::command::split_extra_args;
+use crate::command::{extra_has_flag, extract_extra_flag_value, split_extra_args};
 use crate::overlay::WidgetKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,11 +76,14 @@ pub fn validate_launch(
             t!("validation.executable_missing").into_owned(),
             Some("launcher.executable".into()),
         );
-    } else if opts.check_paths && resolve_executable(exe_trimmed).is_none() {
-        report.add_error(
-            t!("validation.executable_not_found", path = exe_trimmed).into_owned(),
-            Some("launcher.executable".into()),
-        );
+    } else if opts.check_paths {
+        let exe_expanded = expand_tilde(exe_trimmed);
+        if resolve_executable(&exe_expanded.to_string_lossy()).is_none() {
+            report.add_error(
+                t!("validation.executable_not_found", path = exe_trimmed).into_owned(),
+                Some("launcher.executable".into()),
+            );
+        }
     }
 
     let workdir_trimmed = working_dir.trim();
@@ -194,17 +197,20 @@ pub fn validate_launch(
         }
     }
 
-    // Port availability check
-    let port_str = get_str("--port");
-    let host_str = {
+    // Port availability & security checks (accounting for overrides in extra_args)
+    let extra_tokens_ok = split_extra_args(extra_args).unwrap_or_default();
+    let port_str = extract_extra_flag_value(&extra_tokens_ok, &["--port"])
+        .unwrap_or_else(|| get_str("--port"));
+    let host_str = extract_extra_flag_value(&extra_tokens_ok, &["--host"]).unwrap_or_else(|| {
         let h = get_str("--host");
         if h.is_empty() {
             "127.0.0.1".to_string()
         } else {
             h
         }
-    };
-    let reuse_port = get_bool("--reuse-port");
+    });
+    let reuse_port =
+        get_bool("--reuse-port") || extra_has_flag(&extra_tokens_ok, &["--reuse-port"]);
     if opts.check_port
         && !reuse_port
         && let Ok(port) = port_str.parse::<u16>()
@@ -218,7 +224,8 @@ pub fn validate_launch(
     }
 
     // Security warnings
-    let api_key = get_str("--api-key");
+    let api_key = extract_extra_flag_value(&extra_tokens_ok, &["--api-key"])
+        .unwrap_or_else(|| get_str("--api-key"));
     if (host_str == "0.0.0.0" || host_str == "::") && api_key.is_empty() {
         report.add_warning(
             t!("validation.insecure_public_bind", host = &host_str).into_owned(),
@@ -466,12 +473,12 @@ fn validate_path(
     }
 }
 
-fn resolve_relative(raw: &str, workdir: &Path) -> PathBuf {
+pub fn resolve_relative(raw: &str, workdir: &Path) -> PathBuf {
     let p = expand_tilde(raw);
     if p.is_absolute() { p } else { workdir.join(p) }
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub fn expand_tilde(raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
     {

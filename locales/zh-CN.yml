@@ -5,7 +5,9 @@ app:
 status:
   stopped: "未启动"
   starting: "启动中..."
+  loading: "加载模型中..."
   running: "运行中"
+  unhealthy: "健康检查超时"
   stopping: "停止中..."
   failed: "启动失败"
 
@@ -15,6 +17,8 @@ header:
   open_webui: "打开 WebUI"
   copy_api: "复制 API 地址"
   copy_cmd: "复制命令"
+  copy_cmd_full: "复制完整命令（含密钥）"
+  retry_health: "重新探测健康状态"
   save_preset: "保存预设"
   load_preset: "加载预设"
   devices: "探测设备"
@@ -23,6 +27,7 @@ header:
   theme_dark: "深色"
   theme_system: "跟随系统"
   reprobe: "重新探测"
+  probing: "探测中..."
   no_binary: "未检测到 llama 可执行文件"
 
 launcher:
@@ -89,6 +94,9 @@ drawer:
   curl_snippet: "快速测试 (curl)"
   copied: "已复制到剪贴板"
   server_not_running: "启动服务后即可激活本地 API 接入地址。"
+  secrets_redacted_hint: "预览和默认复制已自动脱敏敏感密钥。"
+  active_endpoint_notice: "当前显示运行中服务的实际地址；修改主机或端口将在重启后生效。"
+  unhealthy_notice: "服务进程仍在运行但健康检查已超时，可重试探活、尝试打开 WebUI 或停止服务。"
 
 dialog:
   close: "关闭"
@@ -98,12 +106,22 @@ dialog:
   json_valid: "JSON 格式合法"
   json_invalid: "JSON 格式错误：%{error}"
   devices_title: "已探测的计算设备"
+  devices_loading: "正在探测计算设备..."
   devices_empty: "--list-devices 未返回任何设备。"
   devices_apply: "填入所选设备"
   flag_diff_dialog_title: "不兼容参数差异 (Flag Diff)"
   preset_saved: "预设已保存至 %{path}"
   preset_loaded: "已加载预设 %{path}"
   preset_error: "预设操作失败：%{error}"
+  foreign_binary_title: "确认切换预设可执行文件"
+  foreign_binary_body: "该预设指定了不同的可执行文件：%{path}。是否允许 LlamaBay 探测并切换至该程序？"
+  foreign_binary_switch: "探测并切换"
+  foreign_binary_keep_current: "仅导入参数"
+
+notification:
+  corrupt_state_backup: "原有 state.json 已损坏，已自动备份至 %{path}。"
+  save_failed: "保存配置失败：%{error}"
+  health_unhealthy: "服务进程运行中，但 /health 探活超时。"
 
 group:
   core: "核心参数"

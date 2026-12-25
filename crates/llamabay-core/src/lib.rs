@@ -9,6 +9,7 @@ pub mod gguf;
 pub mod i18n;
 pub mod introspect;
 pub mod overlay;
+pub mod plan;
 pub mod runner;
 pub mod state;
 pub mod validator;

@@ -19,14 +19,17 @@ impl LlamaBayApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_running_or_starting = matches!(
-            self.server_state,
-            ServerState::Starting | ServerState::Running | ServerState::Stopping
-        );
-        let is_ready = matches!(self.server_state, ServerState::Running);
-        let (pill, pill_label) = status_tag(&self.server_state);
+        let is_active = self.runtime.server_state.is_active();
+        let is_stopping = matches!(self.runtime.server_state, ServerState::Stopping);
+        let can_open_webui = self.runtime.server_state.can_open_webui();
+        let (pill, pill_label) = status_tag(&self.runtime.server_state);
 
-        let version_badge = if let Some(bin) = &self.binary_info {
+        let version_badge = if self.view.is_probing_binary {
+            Tag::info()
+                .outline()
+                .rounded_full()
+                .child(i18n::tr("header.probing"))
+        } else if let Some(bin) = &self.editor.binary_info {
             let text = if bin.version_short.is_empty() {
                 bin.mode.display_badge()
             } else {
@@ -40,7 +43,7 @@ impl LlamaBayApp {
                 .child(i18n::tr("header.no_binary"))
         };
 
-        let locale_label = if self.locale == "zh-CN" {
+        let locale_label = if self.view.locale == "zh-CN" {
             "中文"
         } else {
             "EN"
@@ -80,15 +83,19 @@ impl LlamaBayApp {
                     .gap_1p5()
                     .items_center()
                     .flex_wrap()
-                    .child(if !is_running_or_starting {
-                        let start_disabled = self.binary_info.is_none();
+                    .child(if !is_active {
+                        let start_disabled = self.editor.binary_info.is_none()
+                            || self.view.is_probing_binary
+                            || self.view.is_starting_launch;
                         Button::new("hdr-start")
                             .primary()
                             .small()
                             .icon(IconName::Play)
                             .label(i18n::tr("header.start"))
                             .disabled(start_disabled)
-                            .tooltip(if start_disabled {
+                            .tooltip(if self.view.is_probing_binary {
+                                i18n::tr("header.probing")
+                            } else if self.editor.binary_info.is_none() {
                                 i18n::tr("header.no_binary")
                             } else {
                                 "F5".to_string()
@@ -102,9 +109,10 @@ impl LlamaBayApp {
                             .small()
                             .icon(IconName::Square)
                             .label(i18n::tr("header.stop"))
+                            .disabled(is_stopping)
                             .tooltip("Shift+F5")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.stop_server(cx);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.stop_server(window, cx);
                             }))
                     })
                     .child(
@@ -112,9 +120,10 @@ impl LlamaBayApp {
                             .small()
                             .icon(IconName::ExternalLink)
                             .label(i18n::tr("header.open_webui"))
-                            .disabled(!is_ready)
+                            .disabled(!can_open_webui)
                             .on_click(cx.listener(|this, _, _, _| {
-                                let _ = open::that(&this.endpoint.web_url);
+                                let url = this.effective_endpoint().web_url.clone();
+                                let _ = open::that(&url);
                             })),
                     )
                     .child(
@@ -124,7 +133,7 @@ impl LlamaBayApp {
                             .icon(IconName::Globe)
                             .tooltip(i18n::tr("header.copy_api"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let url = this.endpoint.openai_base_url.clone();
+                                let url = this.effective_endpoint().openai_base_url.clone();
                                 this.copy_to_clipboard(&url, window, cx);
                             })),
                     )
@@ -175,7 +184,7 @@ impl LlamaBayApp {
                             .small()
                             .icon(IconName::Terminal)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.drawer_visible = !this.drawer_visible;
+                                this.view.drawer_visible = !this.view.drawer_visible;
                                 cx.notify();
                             })),
                     )
@@ -183,8 +192,8 @@ impl LlamaBayApp {
                         Button::new("hdr-theme")
                             .ghost()
                             .small()
-                            .icon(self.theme_mode.icon())
-                            .tooltip(self.theme_mode.label())
+                            .icon(self.view.theme_mode.icon())
+                            .tooltip(self.view.theme_mode.label())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cycle_theme(window, cx);
                             })),
