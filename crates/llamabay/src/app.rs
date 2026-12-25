@@ -12,7 +12,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::{SliderEvent, SliderState, SliderValue};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, VirtualListScrollHandle, WindowExt as _, v_flex};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
@@ -52,7 +52,8 @@ pub struct LlamaBayApp {
     pub(crate) runtime: RuntimeState,
 
     pub(crate) log_filter_input: Entity<InputState>,
-    pub(crate) log_scroll: ScrollHandle,
+    pub(crate) log_scroll: VirtualListScrollHandle,
+    pub(crate) filtered_logs: Vec<String>,
     pub(crate) main_scroll: ScrollHandle,
     pub(crate) search_input: Entity<InputState>,
 
@@ -143,7 +144,8 @@ impl LlamaBayApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let locale = i18n::current_locale();
-        let view = ViewState::new(&app_state.theme, locale);
+        let has_extra_args = !app_state.launcher.extra_args.trim().is_empty();
+        let view = ViewState::new(&app_state.theme, locale, has_extra_args);
         let editor = EditorState::new(state_dir, app_state);
 
         let exec_input = cx.new(|cx| {
@@ -294,6 +296,7 @@ impl LlamaBayApp {
             cx.subscribe_in(&log_filter_input, window, |this, state, ev, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.view.log_filter_query = state.read(cx).value().to_string();
+                    this.sync_filtered_logs();
                     cx.notify();
                 }
             }),
@@ -305,7 +308,8 @@ impl LlamaBayApp {
             view,
             runtime: RuntimeState::new(),
             log_filter_input,
-            log_scroll: ScrollHandle::new(),
+            log_scroll: VirtualListScrollHandle::new(),
+            filtered_logs: Vec::new(),
             main_scroll: ScrollHandle::new(),
             search_input,
             exec_input,
@@ -332,8 +336,11 @@ impl LlamaBayApp {
                         if events.is_empty() && !logs_changed {
                             return;
                         }
-                        if logs_changed && app.view.auto_scroll {
-                            app.log_scroll.scroll_to_bottom();
+                        if logs_changed {
+                            app.sync_filtered_logs();
+                            if app.view.auto_scroll {
+                                app.log_scroll.scroll_to_bottom();
+                            }
                         }
                         for ev in events {
                             if app.runtime.active_run_id != 0
@@ -780,6 +787,27 @@ impl LlamaBayApp {
         &self.editor.draft_plan.endpoint
     }
 
+    pub(crate) fn sync_filtered_logs(&mut self) {
+        let q = self.view.log_filter_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            self.filtered_logs = self.runtime.logs.clone();
+        } else {
+            self.filtered_logs = self
+                .runtime
+                .logs
+                .iter()
+                .filter(|line| line.to_ascii_lowercase().contains(&q))
+                .cloned()
+                .collect();
+        }
+    }
+
+    pub(crate) fn clear_all_logs(&mut self, cx: &mut Context<Self>) {
+        self.runtime.clear_logs();
+        self.filtered_logs.clear();
+        cx.notify();
+    }
+
     pub(crate) fn set_param_value(
         &mut self,
         canonical_flag: &str,
@@ -787,6 +815,7 @@ impl LlamaBayApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.view.touched_flags.insert(canonical_flag.to_string());
         let mut model_changed = false;
         match value {
             Some(v) if !v.is_empty() || matches!(v, ParamValue::Bool(_)) => {
@@ -836,6 +865,7 @@ impl LlamaBayApp {
             .resolve_flag("--model")
             .unwrap_or("--model")
             .to_string();
+        self.view.touched_flags.insert(model_flag.clone());
         let trimmed = path.trim().to_string();
         if trimmed.is_empty() {
             self.editor.app_state.params.remove(&model_flag);
@@ -1100,6 +1130,7 @@ impl LlamaBayApp {
     }
 
     pub(crate) fn start_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view.has_attempted_launch = true;
         // Idempotent guard: ignore duplicate start triggers (e.g. repeated F5) while active.
         if self.runtime.runner.is_active()
             || self.runtime.server_state.is_active()
@@ -1181,6 +1212,7 @@ impl LlamaBayApp {
                 }
 
                 app.runtime.clear_logs();
+                app.filtered_logs.clear();
                 app.view.drawer_visible = true;
                 app.view.drawer_tab = DrawerTab::Logs;
 
@@ -1545,6 +1577,9 @@ impl LlamaBayApp {
     }
 
     pub(crate) fn param_passes_filter(&self, spec: &ParamSpec, query_lower: &str) -> bool {
+        if spec.canonical_flag == "--model" {
+            return false;
+        }
         if !spec.is_applicable(&self.editor.app_state.params, &self.editor.catalog) {
             return false;
         }
@@ -1636,11 +1671,12 @@ impl Render for LlamaBayApp {
                 this.stop_server(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.view.advanced_params_expanded = true;
                 this.search_input.focus_handle(cx).focus(window, cx);
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClearLogs, _, cx| {
-                this.runtime.clear_logs();
-                cx.notify();
+                this.clear_all_logs(cx);
             }))
             .on_action(cx.listener(|this, _: &CopyCommand, window, cx| {
                 let cmd = this.current_command_preview().to_string();
@@ -1651,5 +1687,6 @@ impl Render for LlamaBayApp {
             .text_color(cx.theme().foreground)
             .child(self.render_header(window, cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(self.render_bottom_bar(cx))
     }
 }

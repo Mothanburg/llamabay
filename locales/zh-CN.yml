@@ -29,9 +29,17 @@ header:
   reprobe: "重新探测"
   probing: "探测中..."
   no_binary: "未检测到 llama 可执行文件"
+  more: "更多"
+  toggle_drawer: "切换底部面板"
 
 launcher:
   section_title: "启动器与模型"
+  settings_title: "启动器设置"
+  onboarding_title: "请选择本地 llama.cpp 服务端程序"
+  onboarding_desc: "LlamaBay 会直接读取本地 llama (serve) 或 llama-server 的 --help 信息动态生成参数界面。"
+  auto_detect: "从 PATH 自动检测"
+  neutral_hint: "选择本地 GGUF 模型（或在高级参数中配置远程 / Router 来源），然后点击启动。"
+  inspecting_model: "正在读取 GGUF 元数据..."
   executable: "可执行文件"
   executable_placeholder: "填写 llama 或 llama-server 路径"
   mode: "启动模式"
@@ -53,6 +61,10 @@ launcher:
   gguf_vision_proj: "视觉投影文件"
 
 browser:
+  quick_settings: "常用配置"
+  quick_settings_desc: "最常用的核心配置（留空项自动沿用 llama.cpp 上游默认行为）"
+  advanced_params: "高级参数"
+  advanced_summary: "共 %{count} 项参数 · 已修改 %{modified} 项"
   search_placeholder: "搜索参数名、flag、说明... (Ctrl+F)"
   filter_all: "全部"
   filter_modified: "已修改"
@@ -83,6 +95,8 @@ drawer:
   auto_scroll: "自动滚动"
   clear_logs: "清空"
   copy_logs: "复制全部"
+  logs_count: "共 %{count} 行"
+  logs_empty: "暂无日志输出，启动服务后将实时显示日志。"
   shell_bash: "Bash"
   shell_powershell: "PowerShell"
   no_issues: "启动前校验全部通过。"

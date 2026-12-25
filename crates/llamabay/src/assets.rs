@@ -10,8 +10,11 @@ use gpui_kit::{AssetSource, Result, SharedString};
 gpui_kit::assets::icon_assets!(
     LlamaBayExtraIcons,
     [
+        ChevronDown,
+        ChevronRight,
         Copy,
         Cpu,
+        Ellipsis,
         ExternalLink,
         FolderOpen,
         Globe,
@@ -19,6 +22,7 @@ gpui_kit::assets::icon_assets!(
         Languages,
         Lock,
         Moon,
+        PanelBottom,
         Pencil,
         Play,
         RefreshCw,
@@ -31,6 +35,7 @@ gpui_kit::assets::icon_assets!(
         Sun,
         Terminal,
         TriangleAlert,
+        Wrench,
         X,
     ]
 );
@@ -59,8 +64,11 @@ impl AssetSource for LlamaBayAssets {
 
 #[cfg(test)]
 pub const REQUIRED_ICONS: &[IconName] = &[
+    IconName::ChevronDown,
+    IconName::ChevronRight,
     IconName::Copy,
     IconName::Cpu,
+    IconName::Ellipsis,
     IconName::ExternalLink,
     IconName::FolderOpen,
     IconName::Globe,
@@ -68,6 +76,7 @@ pub const REQUIRED_ICONS: &[IconName] = &[
     IconName::Languages,
     IconName::Lock,
     IconName::Moon,
+    IconName::PanelBottom,
     IconName::Pencil,
     IconName::Play,
     IconName::RefreshCw,
@@ -80,6 +89,7 @@ pub const REQUIRED_ICONS: &[IconName] = &[
     IconName::Sun,
     IconName::Terminal,
     IconName::TriangleAlert,
+    IconName::Wrench,
     IconName::X,
 ];
 

@@ -1,19 +1,23 @@
-//! Resizable bottom drawer with 3 tabs: Live Logs, Command Preview (redacted by default,
-//! Bash/PowerShell), and Validation & Live API Endpoints (using active runtime snapshot).
+//! Resizable bottom drawer with 3 tabs: Virtualized 5,000-line Live Logs (`v_virtual_list`),
+//! Redacted Command Preview (Bash/PowerShell), and Validation & Live API Endpoints,
+//! plus a 1-row bottom status bar for 1-click access even when the drawer is collapsed.
+
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarAxis};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex, v_virtual_list,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Context, IntoElement, ParentElement as _, Pixels, Size, Styled as _, Window, div, px, size,
 };
 use llamabay_core::i18n;
 use llamabay_core::runner::ServerState;
@@ -21,10 +25,110 @@ use llamabay_core::runner::ServerState;
 use crate::app::LlamaBayApp;
 use crate::view_state::{DrawerTab, ShellKind};
 
-/// Cap rendered log DOM lines until Milestone 1B replaces this list with `v_virtual_list`.
-const MAX_VISIBLE_LOG_ROWS: usize = 600;
+const LOG_ROW_HEIGHT_PX: f32 = 20.0;
 
 impl LlamaBayApp {
+    /// Compact 1-row bottom bar offering instant 1-click access to Logs / Command / API tabs
+    /// even when the bottom drawer starts collapsed.
+    pub(crate) fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let log_count = self.runtime.logs.len();
+        let issue_count = if self.view.has_attempted_launch {
+            self.editor.draft_plan.validation.errors.len()
+                + self.editor.draft_plan.validation.warnings.len()
+        } else {
+            self.editor.draft_plan.validation.warnings.len()
+        };
+
+        let logs_label = if log_count > 0 {
+            format!("{} ({log_count})", i18n::tr("drawer.tab_logs"))
+        } else {
+            i18n::tr("drawer.tab_logs")
+        };
+
+        let status_label = if issue_count > 0 {
+            format!("{} ({issue_count})", i18n::tr("drawer.tab_status"))
+        } else {
+            i18n::tr("drawer.tab_status")
+        };
+
+        let endpoint_hint = if self.runtime.server_state.is_active() {
+            Some(self.effective_endpoint().openai_base_url.clone())
+        } else {
+            None
+        };
+
+        let tab_btn = |id: &'static str,
+                       tab: DrawerTab,
+                       icon: IconName,
+                       label: String,
+                       cx: &mut Context<Self>| {
+            let active = self.view.drawer_visible && self.view.drawer_tab == tab;
+            let btn = Button::new(id)
+                .xsmall()
+                .icon(icon)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.view.drawer_visible && this.view.drawer_tab == tab {
+                        this.view.drawer_visible = false;
+                    } else {
+                        this.view.drawer_visible = true;
+                        this.view.drawer_tab = tab;
+                    }
+                    cx.notify();
+                }));
+            if active { btn.primary() } else { btn.ghost() }
+        };
+
+        let mut bar = h_flex()
+            .w_full()
+            .px_3()
+            .py_1()
+            .gap_1p5()
+            .items_center()
+            .justify_between()
+            .bg(cx.theme().background)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(tab_btn(
+                        "bbar-logs",
+                        DrawerTab::Logs,
+                        IconName::Terminal,
+                        logs_label,
+                        cx,
+                    ))
+                    .child(tab_btn(
+                        "bbar-cmd",
+                        DrawerTab::Command,
+                        IconName::Copy,
+                        i18n::tr("drawer.tab_command"),
+                        cx,
+                    ))
+                    .child(tab_btn(
+                        "bbar-status",
+                        DrawerTab::StatusApi,
+                        IconName::Globe,
+                        status_label,
+                        cx,
+                    )),
+            );
+
+        if let Some(url) = endpoint_hint {
+            bar = bar.child(
+                div()
+                    .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(url),
+            );
+        }
+
+        bar
+    }
+
     pub(crate) fn render_log_drawer(
         &mut self,
         _window: &mut Window,
@@ -95,29 +199,58 @@ impl LlamaBayApp {
     }
 
     fn render_logs_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let filter_lower = self.view.log_filter_query.trim().to_ascii_lowercase();
-        let filtered: Vec<&String> = self
-            .runtime
-            .logs
-            .iter()
-            .filter(|line| {
-                filter_lower.is_empty() || line.to_ascii_lowercase().contains(&filter_lower)
-            })
-            .collect();
+        let count = self.filtered_logs.len();
+        let count_tag = i18n::tr_fmt("drawer.logs_count", &[("count", &count.to_string())]);
 
-        let skip = filtered.len().saturating_sub(MAX_VISIBLE_LOG_ROWS);
-        let visible_slice = &filtered[skip..];
-
-        let mut list = v_flex().w_full().gap_0p5().p_2();
-        for line in visible_slice {
-            list = list.child(
-                div()
-                    .text_xs()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_color(cx.theme().foreground)
-                    .child((*line).clone()),
-            );
-        }
+        let body: gpui_kit::AnyElement = if count == 0 {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p_4()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(i18n::tr("drawer.logs_empty"))
+                .into_any_element()
+        } else {
+            let item_sizes: Rc<Vec<Size<Pixels>>> =
+                Rc::new(vec![size(px(1600.0), px(LOG_ROW_HEIGHT_PX)); count]);
+            let entity = cx.entity().clone();
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    v_virtual_list(
+                        entity,
+                        "log-virtual-list",
+                        item_sizes,
+                        move |app, visible_range, _window, cx| {
+                            let mono = cx.theme().mono_font_family.clone();
+                            let fg = cx.theme().foreground;
+                            visible_range
+                                .filter_map(|ix| app.filtered_logs.get(ix))
+                                .map(|line| {
+                                    div()
+                                        .h(px(LOG_ROW_HEIGHT_PX))
+                                        .w_full()
+                                        .px_2()
+                                        .text_xs()
+                                        .font_family(mono.clone())
+                                        .text_color(fg)
+                                        .whitespace_nowrap()
+                                        .child(line.clone())
+                                })
+                                .collect()
+                        },
+                    )
+                    .size_full()
+                    .track_scroll(&self.log_scroll),
+                )
+                .child(Scrollbar::vertical(&self.log_scroll))
+                .into_any_element()
+        };
 
         v_flex()
             .size_full()
@@ -135,6 +268,7 @@ impl LlamaBayApp {
                             .w(px(240.0))
                             .child(Input::new(&self.log_filter_input).cleanable(true)),
                     )
+                    .child(Tag::secondary().rounded_full().child(count_tag))
                     .child(
                         Switch::new("log-autoscroll")
                             .label(i18n::tr("drawer.auto_scroll"))
@@ -163,22 +297,11 @@ impl LlamaBayApp {
                             .icon(IconName::X)
                             .label(i18n::tr("drawer.clear_logs"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.runtime.clear_logs();
-                                cx.notify();
+                                this.clear_all_logs(cx);
                             })),
                     ),
             )
-            .child(
-                div()
-                    .id("log-scroll-body")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .scrollbar(&self.log_scroll, ScrollbarAxis::Vertical)
-                    .track_scroll(&self.log_scroll)
-                    .child(list),
-            )
+            .child(body)
     }
 
     fn render_command_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {

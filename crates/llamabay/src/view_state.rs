@@ -1,5 +1,5 @@
-//! UI presentation state: search/filter, accordion expansion, drawer tab, theme, locale,
-//! and non-blocking loading indicators.
+//! UI presentation state: search/filter, accordion expansion, collapsible sections,
+//! neutral first-launch error gating, drawer tab, theme, locale, and loading indicators.
 
 use std::collections::HashSet;
 
@@ -41,6 +41,12 @@ pub struct ViewState {
     pub auto_scroll: bool,
     pub log_filter_query: String,
 
+    pub launcher_settings_expanded: bool,
+    pub advanced_params_expanded: bool,
+    pub extra_args_expanded: bool,
+    pub has_attempted_launch: bool,
+    pub touched_flags: HashSet<String>,
+
     pub is_probing_binary: bool,
     pub is_probing_devices: bool,
     pub is_inspecting_model: bool,
@@ -49,19 +55,13 @@ pub struct ViewState {
 }
 
 impl ViewState {
-    pub fn new(theme_raw: &str, locale: String) -> Self {
-        let expanded_groups: HashSet<GroupId> = GroupId::ALL
-            .iter()
-            .copied()
-            .filter(|g| g.default_expanded())
-            .collect();
-
+    pub fn new(theme_raw: &str, locale: String, has_extra_args: bool) -> Self {
         Self {
             theme_mode: AppThemeMode::parse(theme_raw),
             locale,
             search_query: String::new(),
             filter_mode: ParamFilter::All,
-            expanded_groups,
+            expanded_groups: HashSet::new(),
             pre_search_expanded: None,
             drawer_tab: DrawerTab::Logs,
             shell_kind: if cfg!(windows) {
@@ -69,9 +69,14 @@ impl ViewState {
             } else {
                 ShellKind::Bash
             },
-            drawer_visible: true,
+            drawer_visible: false,
             auto_scroll: true,
             log_filter_query: String::new(),
+            launcher_settings_expanded: false,
+            advanced_params_expanded: false,
+            extra_args_expanded: has_extra_args,
+            has_attempted_launch: false,
+            touched_flags: HashSet::new(),
             is_probing_binary: false,
             is_probing_devices: false,
             is_inspecting_model: false,
@@ -94,11 +99,12 @@ impl ViewState {
                 self.expanded_groups = prev;
             }
         } else {
+            self.advanced_params_expanded = true;
             let q = self.search_query.trim().to_ascii_lowercase();
             let matching_groups: HashSet<GroupId> = catalog
                 .params
                 .iter()
-                .filter(|p| p.matches_query(&q))
+                .filter(|p| p.canonical_flag != "--model" && p.matches_query(&q))
                 .map(|p| p.group)
                 .collect();
             self.expanded_groups = matching_groups;

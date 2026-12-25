@@ -34,6 +34,8 @@ impl LlamaBayApp {
             .errors
             .iter()
             .any(|i| i.focus_key.as_deref() == Some(flag.as_str()));
+        let show_error = has_error
+            && (self.view.has_attempted_launch || self.view.touched_flags.contains(&flag));
 
         let mut tooltip_parts = vec![spec.display_flags()];
         if let Some(def) = &spec.default_display {
@@ -61,7 +63,7 @@ impl LlamaBayApp {
                         div()
                             .text_xs()
                             .font_medium()
-                            .text_color(if has_error {
+                            .text_color(if show_error {
                                 cx.theme().danger
                             } else {
                                 cx.theme().foreground
@@ -418,7 +420,7 @@ impl LlamaBayApp {
             .p_2()
             .rounded_md()
             .border_1()
-            .border_color(if has_error {
+            .border_color(if show_error {
                 cx.theme().danger
             } else if modified {
                 cx.theme().primary.opacity(0.35)

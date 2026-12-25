@@ -277,6 +277,11 @@ mod tests {
                 assert!(app.current_command_preview().contains("serve"));
                 assert!(app.current_command_preview().contains("--port 9931"));
                 assert!(!app.current_command_preview().contains("--ctx-size"));
+                // First-screen defaults: neutral validation, collapsed empty drawer & advanced panel
+                assert!(!app.view.has_attempted_launch);
+                assert!(!app.view.drawer_visible);
+                assert!(!app.view.advanced_params_expanded);
+                assert!(!app.view.launcher_settings_expanded);
             });
         });
 
@@ -306,13 +311,35 @@ mod tests {
         });
         vcx.run_until_parked();
 
-        // Update search query -> filters params and expands matching group
+        // Update search query -> auto-expands advanced params, filters params, expands matching group
         vcx.update(|_, cx| {
             view.update(cx, |app, cx| {
                 app.update_search_query("moe-cache".into());
+                assert!(app.view.advanced_params_expanded);
                 assert!(app.visible_param_count() >= 1);
                 assert!(app.visible_param_count() < 15);
                 cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+
+        // Virtualized log list keeps all 5,000 buffered lines accessible (not capped at 600)
+        vcx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.runtime.logs = (0..5_000).map(|i| format!("log-entry-{i}")).collect();
+                app.sync_filtered_logs();
+                app.view.drawer_visible = true;
+                assert_eq!(app.filtered_logs.len(), 5_000);
+                assert_eq!(app.filtered_logs[0], "log-entry-0");
+                assert_eq!(app.filtered_logs[4_999], "log-entry-4999");
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.clear_all_logs(cx);
+                app.view.drawer_visible = false;
             });
         });
         vcx.run_until_parked();

@@ -29,9 +29,17 @@ header:
   reprobe: "Re-probe"
   probing: "Probing..."
   no_binary: "No llama binary detected"
+  more: "More"
+  toggle_drawer: "Toggle Bottom Drawer"
 
 launcher:
   section_title: "Launcher & Model"
+  settings_title: "Launcher Settings"
+  onboarding_title: "Locate your llama.cpp server binary"
+  onboarding_desc: "LlamaBay reads --help directly from your local llama (serve) or llama-server executable to build a tailored parameter UI."
+  auto_detect: "Auto-Detect on PATH"
+  neutral_hint: "Select a local GGUF model (or remote/router source in Advanced Parameters) and press Start."
+  inspecting_model: "Reading GGUF metadata..."
   executable: "Executable"
   executable_placeholder: "Path to llama or llama-server"
   mode: "Mode"
@@ -53,6 +61,10 @@ launcher:
   gguf_vision_proj: "Vision Projector"
 
 browser:
+  quick_settings: "Common Settings"
+  quick_settings_desc: "Most frequently tuned parameters (unset fields inherit llama.cpp defaults)"
+  advanced_params: "Advanced Parameters"
+  advanced_summary: "%{count} params · %{modified} modified"
   search_placeholder: "Search parameters, flags, descriptions... (Ctrl+F)"
   filter_all: "All"
   filter_modified: "Modified"
@@ -83,6 +95,8 @@ drawer:
   auto_scroll: "Auto-scroll"
   clear_logs: "Clear"
   copy_logs: "Copy All"
+  logs_count: "%{count} lines"
+  logs_empty: "No log output yet. Start the server to stream live logs."
   shell_bash: "Bash"
   shell_powershell: "PowerShell"
   no_issues: "All pre-launch checks passed."
