@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security issue privately
+    url: https://github.com/Mothanburg/llamabay/blob/main/SECURITY.md
+    about: Use the private reporting channels listed in the security policy.
+  - name: Installation and troubleshooting
+    url: https://github.com/Mothanburg/llamabay#quick-start
+    about: Check the setup guide and common startup problems first.

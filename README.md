@@ -20,14 +20,16 @@ Distributed as a single native executable — no Python, Node.js, Electron, or W
 
 ## Download
 
-Look for prebuilt binaries on [GitHub Releases](https://github.com/Mothanburg/llamabay/releases):
+See the [latest stable release](https://github.com/Mothanburg/llamabay/releases/latest) or download v0.1.0 directly below.
+
+> **Linux compatibility** — The v0.1.0 binary requires glibc 2.43 or later. Check with `getconf GNU_LIBC_VERSION`. On Ubuntu 20.04, 22.04 or 24.04, [build from source](#build). The v0.1.1 build targets glibc 2.31.
 
 | Platform | Archive | Contents |
 | :--- | :--- | :--- |
-| Windows x64 | `llamabay-<version>-x86_64-pc-windows-msvc.zip` | `llamabay.exe`, license & docs |
-| macOS (Apple Silicon) | `llamabay-<version>-aarch64-apple-darwin.tar.gz` | `LlamaBay.app`, license & docs |
-| Linux x64 | `llamabay-<version>-x86_64-unknown-linux-gnu.tar.gz` | `llamabay`, `llamabay.desktop`, license & docs |
-| Checksums | `SHA256SUMS.txt` | SHA-256 digests for all release archives |
+| Windows x64 | [`llamabay-v0.1.0-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-pc-windows-msvc.zip) | `llamabay.exe`, license & docs |
+| macOS (Apple Silicon) | [`llamabay-v0.1.0-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`, license & docs |
+| Linux x64 | [`llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`, `llamabay.desktop`, license & docs |
+| Checksums | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/SHA256SUMS.txt) | SHA-256 digests for all release archives |
 
 The v0.1.0 packages are unsigned and have no macOS notarization. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
 
@@ -36,6 +38,8 @@ The v0.1.0 packages are unsigned and have no macOS notarization. Download your a
 | Linux | `sha256sum llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS | `shasum -a 256 llamabay-v0.1.0-aarch64-apple-darwin.tar.gz` |
 | PowerShell | `Get-FileHash .\llamabay-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+
+Windows SmartScreen or macOS Gatekeeper may warn about an unrecognized publisher. Check the download source and checksum. If in doubt, build from source and keep system protections enabled.
 
 Extract the archive. Launch `llamabay.exe` on Windows or move `LlamaBay.app` to Applications on macOS. On Linux, run `./llamabay` or install the binary, menu entry and icon from the extracted folder. Include `$HOME/.local/bin` in the desktop session’s `PATH`.
 
@@ -76,9 +80,14 @@ Use **More → Save Preset** to export JSON. Load it via **More → Load Preset*
 | :--- | :--- | :--- |
 | Windows 10/11 (x64) | Prebuilt binary & source | Native DirectX rendering; Win32 Job Object process cleanup |
 | macOS 13+ (Apple Silicon) | Prebuilt `.app` & source | Native Metal / CoreText rendering; macOS Intel supported via source build |
-| Linux (x64) | Prebuilt binary & source | Wayland / X11 + Vulkan (or Mesa); requires standard system libraries (`libxcb`, `libxkbcommon`, `libvulkan`, `libfontconfig`) |
+| Linux (x64) | Prebuilt binary & source | Wayland / X11 + Vulkan (or Mesa); requires standard system libraries (`libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `libvulkan`, `libfontconfig`) |
 
-Linux x64 testing used `llama` b13499 with a Qwen3 Embedding 0.6B Q8_0 GGUF on CPU, authenticated health checks under `/local`, embedding inference and restart. Legacy standalone and `ik_llama.cpp` coverage uses help-text fixtures. Native Windows and macOS GUI runs, GPU inference and chat inference remain unverified.
+| Server | Verified coverage |
+| --- | --- |
+| `llama` b13499 on Linux x64 | Qwen3 Embedding 0.6B Q8_0 on CPU, authenticated health checks under `/local`, embedding inference, stop and restart |
+| Legacy standalone `llama-server` and `ik_llama.cpp` | Help-text parsing fixtures only |
+
+Native Windows and macOS desktop interaction, GPU inference and chat remain unverified. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
 
 ---
 
@@ -120,7 +129,7 @@ You can override this location with `--state-dir <DIR>` or the `LLAMABAY_STATE_D
 - **Why doesn't LlamaBay bundle `llama.cpp` or a built-in chat UI?**
   `llama.cpp` releases frequently with hardware-specific builds (CUDA, Vulkan, ROCm, Metal, SYCL) and already ships a capable built-in WebUI. Keeping LlamaBay decoupled lets you update `llama.cpp` independently and use any OpenAI/Anthropic client you prefer.
 - **Which shared libraries are needed on Linux?**
-  LlamaBay links dynamically against standard desktop graphics and system libraries (`libxcb`, `libxkbcommon`, `libwayland-client`, `libvulkan`, `libfontconfig`, `libfreetype`). No GTK, Qt, Electron, or WebKit runtime is needed.
+  LlamaBay links dynamically against standard desktop graphics and system libraries (`libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `libwayland-client`, `libvulkan`, `libfontconfig`, `libfreetype`). No GTK, Qt, Electron, or WebKit runtime is needed.
 
 ---
 
@@ -149,6 +158,8 @@ llamabay [OPTIONS]
 
 ## Building from Source & Contributing
 
+<a id="build"></a>
+
 ### Prerequisites
 
 - Rust `1.100+` (`edition = "2024"`)
@@ -170,21 +181,25 @@ sudo apt update && sudo apt install -y \
 
 ```bash
 # Core domain tests (headless, no GUI dependencies)
-cargo test -p llamabay-core
+cargo test -p llamabay-core --locked
 
 # GUI headless integration tests
-cargo test -p llamabay --features test-support
+cargo test -p llamabay --features test-support --locked
 
 # Release build
-cargo build --release -p llamabay
+cargo build --release --locked -p llamabay
 ./target/release/llamabay
 ```
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Read the [community guidelines](CODE_OF_CONDUCT.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ---
 
-## Roadmap (v0.2)
+## Roadmap
+
+**v0.1.1** targets wider Linux compatibility, native package checks and draft recovery. See the [release guide](docs/RELEASING.md).
+
+**Planned for v0.2**
 
 - Native Router Mode (`--models-preset models.ini`) bidirectional comment-preserving visual editor
 - Interactive multi-GPU device selector and `--tensor-split` ratio helper

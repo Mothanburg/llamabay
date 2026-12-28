@@ -39,10 +39,12 @@ Please run all checks locally before opening a pull request:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p llamabay-core
-cargo test -p llamabay --features test-support
+cargo clippy --workspace --all-targets --features test-support --locked -- -D warnings
+cargo test -p llamabay-core --locked
+cargo test -p llamabay --features test-support --locked
 ```
+
+For workflow changes, run `actionlint` and `python3 -m unittest discover -s scripts -p 'test_*.py'`. See [release and recovery instructions](docs/RELEASING.md) for native package checks. Please follow our [community guidelines](CODE_OF_CONDUCT.md).
 
 ## Localization Guidelines
 

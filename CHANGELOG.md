@@ -5,6 +5,17 @@ All notable changes to LlamaBay will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - Unreleased
+
+### Fixed
+- Build Linux x64 packages on Ubuntu 20.04 and reject dependencies on glibc newer than 2.31. The v0.1.0 Linux download requires glibc 2.43.
+- Identify the repository explicitly when creating GitHub drafts and verify the existing tag.
+
+### Added
+- Unpack and start each platform package before uploading. Test the Linux archive on both Ubuntu 20.04 and 24.04.
+- Verify workflows in CI, recover draft releases from checked artifacts, and document the process.
+- Add a compatibility report form, community guidelines and dependency update schedules.
+
 ## [0.1.0] - 2026-12-28
 
 Initial public release of LlamaBay — a cross-platform native GUI launcher for `llama.cpp` server built with Rust and `gpui-kit`.

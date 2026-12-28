@@ -1,6 +1,25 @@
 /target
+/dist
 *.log
 .cache/
 tmp/
 .DS_Store
 Thumbs.db
+__pycache__/
+
+# Local development and credentials
+.aws/
+.codex/
+.agents/
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Local launcher state and model files
+state.json
+state.json.corrupt.*
+*.gguf
+!state.example.json

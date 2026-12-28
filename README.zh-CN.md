@@ -20,14 +20,16 @@
 
 ## 下载最新版本
 
-预编译产物发布在 [GitHub Releases](https://github.com/Mothanburg/llamabay/releases)：
+查看 [最新正式版](https://github.com/Mothanburg/llamabay/releases/latest) 或从下表直接下载 v0.1.0。
+
+> **Linux 用户请注意**　v0.1.0 的 Linux 包要求 glibc 2.43 或更高。用 `getconf GNU_LIBC_VERSION` 查看本机版本。Ubuntu 20.04、22.04、24.04 等系统请先[从源码构建](#build)。v0.1.1 的构建目标为 glibc 2.31。
 
 | 平台 | 发布包 | 包含内容 |
 | :--- | :--- | :--- |
-| Windows x64 | `llamabay-<version>-x86_64-pc-windows-msvc.zip` | `llamabay.exe`、许可证与说明文档 |
-| macOS (Apple Silicon) | `llamabay-<version>-aarch64-apple-darwin.tar.gz` | `LlamaBay.app`、许可证与说明文档 |
-| Linux x64 | `llamabay-<version>-x86_64-unknown-linux-gnu.tar.gz` | `llamabay`、`llamabay.desktop`、许可证与说明文档 |
-| 校验和 | `SHA256SUMS.txt` | 全部发布包的 SHA-256 校验值 |
+| Windows x64 | [`llamabay-v0.1.0-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-pc-windows-msvc.zip) | `llamabay.exe`、许可证与说明文档 |
+| macOS (Apple Silicon) | [`llamabay-v0.1.0-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`、许可证与说明文档 |
+| Linux x64 | [`llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、许可证与说明文档 |
+| 校验和 | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/SHA256SUMS.txt) | 全部发布包的 SHA-256 校验值 |
 
 v0.1.0 发布包未签名，也未通过 macOS 公证。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
 
@@ -36,6 +38,8 @@ v0.1.0 发布包未签名，也未通过 macOS 公证。下载当前平台的压
 | Linux | `sha256sum llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS | `shasum -a 256 llamabay-v0.1.0-aarch64-apple-darwin.tar.gz` |
 | PowerShell | `Get-FileHash .\llamabay-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+
+Windows SmartScreen 或 macOS Gatekeeper 可能提示发布者未知。请先核实下载来源和校验和。若仍有疑问，请从源码构建，保留系统安全设置。
 
 解压后，在 Windows 上运行 `llamabay.exe`，在 macOS 上将 `LlamaBay.app` 移到「应用程序」。Linux 下可直接运行 `./llamabay`，也可以在解压目录中执行以下命令安装程序、桌面入口和图标。请确保桌面会话的 `PATH` 包含 `$HOME/.local/bin`。
 
@@ -76,9 +80,14 @@ install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llam
 | :--- | :--- | :--- |
 | Windows 10/11 (x64) | 提供预编译包 & 源码构建 | 原生 DirectX 渲染；通过 Win32 Job Object 管理子进程清理 |
 | macOS 13+ (Apple Silicon) | 提供预编译 `.app` & 源码构建 | 原生 Metal / CoreText 渲染；Intel Mac 可通过源码编译使用 |
-| Linux (x64) | 提供预编译包 & 源码构建 | 支持 Wayland / X11 + Vulkan（或 Mesa）；依赖常见桌面图形系统库（`libxcb`、`libxkbcommon`、`libvulkan`、`libfontconfig`） |
+| Linux (x64) | 提供预编译包 & 源码构建 | 支持 Wayland / X11 + Vulkan（或 Mesa）；依赖常见桌面图形系统库（`libxcb`、`libxkbcommon`、`libxkbcommon-x11`、`libvulkan`、`libfontconfig`） |
 
-Linux x64 上使用 `llama` b13499 和 Qwen3 Embedding 0.6B Q8_0 GGUF 验证了 CPU 加载、`/local` 前缀下的认证探活、嵌入推理与重启。旧版独立服务器和 `ik_llama.cpp` 仅覆盖帮助文本解析测试。尚未实机验证 Windows 和 macOS GUI、GPU 推理及聊天推理。
+| 服务端 | 已验证范围 |
+| --- | --- |
+| `llama` b13499，Linux x64 | Qwen3 Embedding 0.6B Q8_0 的 CPU 加载、`/local` 认证探活、嵌入推理、停止与重启 |
+| 旧版独立 `llama-server`、`ik_llama.cpp` | 仅测试帮助文本解析 |
+
+尚未实机验证 Windows 和 macOS 桌面交互、GPU 推理及聊天推理。请通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈具体系统、服务版本和后端。
 
 ---
 
@@ -120,7 +129,7 @@ Linux x64 上使用 `llama` b13499 和 Qwen3 Embedding 0.6B Q8_0 GGUF 验证了 
 - **为什么不内置 `llama.cpp` 或聊天界面？**
   `llama.cpp` 迭代迅速且针对 CUDA / Vulkan / ROCm / Metal / SYCL 硬件后端差异极大，并且自身已内置完善的 WebUI。保持解耦可让你随时独立升级 `llama.cpp` 并配合任意 OpenAI / Anthropic 客户端使用。
 - **Linux 运行还需要安装额外运行时吗？**
-  无需 Python、Node.js、GTK、Qt 或 WebView，仅动态链接桌面环境常见的系统图形库（`libxcb`、`libxkbcommon`、`libwayland-client`、`libvulkan`、`libfontconfig`、`libfreetype`）。
+  无需 Python、Node.js、GTK、Qt 或 WebView，仅动态链接桌面环境常见的系统图形库（`libxcb`、`libxkbcommon`、`libxkbcommon-x11`、`libwayland-client`、`libvulkan`、`libfontconfig`、`libfreetype`）。
 
 ---
 
@@ -151,6 +160,8 @@ llamabay [OPTIONS]
 
 ### 环境要求
 
+<a id="build"></a>
+
 - Rust `1.100+`（`edition = "2024"`）
 - **Ubuntu 24.04 / Debian Linux：**
 
@@ -170,21 +181,25 @@ sudo apt update && sudo apt install -y \
 
 ```bash
 # 运行核心领域层测试（纯 Rust，无需图形环境）
-cargo test -p llamabay-core
+cargo test -p llamabay-core --locked
 
 # 运行 GUI 无头集成测试
-cargo test -p llamabay --features test-support
+cargo test -p llamabay --features test-support --locked
 
 # 编译 Release 可执行文件
-cargo build --release -p llamabay
+cargo build --release --locked -p llamabay
 ./target/release/llamabay
 ```
 
-欢迎提交 Issue 与 PR，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
+欢迎提交 Issue 与 PR，请遵守[社区规范](CODE_OF_CONDUCT.md)，详见 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 
 ---
 
-## 路线图（v0.2）
+## 路线图
+
+**v0.1.1**　降低 Linux 预编译包的 glibc 要求，验证解压后的三平台程序，支持恢复发布草稿。详见[发布手册](docs/RELEASING.md)。
+
+**v0.2 计划**
 
 - 原生 Router Mode（`--models-preset models.ini`）保留注释的双向可视化编辑器
 - 交互式多 GPU 设备选择与 `--tensor-split` 比例辅助

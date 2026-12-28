@@ -1,0 +1,35 @@
+name: Compatibility report
+description: Report problems with a specific llama.cpp build, backend or operating system
+title: "[Compatibility] "
+body:
+  - type: markdown
+    attributes:
+      value: Remove keys, tokens, private paths and sensitive model names before sharing output.
+  - type: input
+    id: environment
+    attributes:
+      label: OS, architecture and LlamaBay version
+      placeholder: Ubuntu 22.04 x64, glibc 2.35, LlamaBay v0.1.1 (prebuilt)
+    validations:
+      required: true
+  - type: input
+    id: upstream
+    attributes:
+      label: Server build, mode and backend
+      description: Include the revision, executable, selected mode and CPU or GPU backend. Enter N/A if LlamaBay itself fails to open.
+      placeholder: llama b13499, Auto, CPU
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Steps, expected result and actual result
+      description: If possible, describe whether the same configuration works outside LlamaBay.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Sanitized diagnostic output
+      description: Include the relevant server help, launch error or terminal output.
+      render: text
