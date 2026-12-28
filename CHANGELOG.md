@@ -5,17 +5,19 @@ All notable changes to LlamaBay will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-12-28
+
+The Linux x64 package now targets glibc 2.31, down from 2.43 in v0.1.0. We verified startup and local embedding inference on Ubuntu 20.04 and 24.04. A compatible graphics driver is still required. On Ubuntu 20.04 we used SwiftShader because the stock Mesa software renderer could not open a window.
 
 ### Fixed
-- Print the window initialization error and exit if the graphics adapter cannot create a window.
-- Build Linux x64 packages on Ubuntu 20.04 and reject dependencies on glibc newer than 2.31. The v0.1.0 Linux download requires glibc 2.43.
-- Identify the repository explicitly when creating GitHub drafts and verify the existing tag.
+
+- If the desktop cannot create a window, LlamaBay prints the graphics error to the terminal and exits. Previously the process could stay open without a visible window.
+- GitHub draft creation resolves the repository explicitly and verifies the existing tag.
 
 ### Added
-- Unpack and start each platform package before uploading. Test the Linux archive on both Ubuntu 20.04 and 24.04.
-- Verify workflows in CI, recover draft releases from checked artifacts, and document the process.
-- Add a compatibility report form, community guidelines and dependency update schedules.
+
+- The release pipeline checks the Linux binary's glibc requirements, then extracts each native package and runs `--version` and `--help`. Linux packages run on Ubuntu 20.04 and 24.04.
+- Maintainers can recover a draft from verified artifacts. Users can report platform and server compatibility through a dedicated issue form.
 
 ## [0.1.0] - 2026-12-28
 

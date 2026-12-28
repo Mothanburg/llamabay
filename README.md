@@ -20,9 +20,9 @@ Distributed as a single native executable — no Python, Node.js, Electron, or W
 
 ## Download
 
-See the [latest stable release](https://github.com/Mothanburg/llamabay/releases/latest) or download v0.1.0 directly below.
+Check the [latest stable release](https://github.com/Mothanburg/llamabay/releases/latest) or use the versioned download links below.
 
-> **Linux compatibility** — The v0.1.0 binary requires glibc 2.43 or later. Check with `getconf GNU_LIBC_VERSION`. On Ubuntu 20.04, 22.04 or 24.04, [build from source](#build). The v0.1.1 build targets glibc 2.31.
+> **Linux compatibility** — v0.1.1 targets glibc 2.31 or later. v0.1.0 requires 2.43. Check with `getconf GNU_LIBC_VERSION`. See the [source build instructions](#build) for development dependencies.
 
 | Platform | Archive | Contents |
 | :--- | :--- | :--- |
@@ -31,7 +31,7 @@ See the [latest stable release](https://github.com/Mothanburg/llamabay/releases/
 | Linux x64 | [`llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`, `llamabay.desktop`, license & docs |
 | Checksums | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/SHA256SUMS.txt) | SHA-256 digests for all release archives |
 
-The v0.1.0 packages are unsigned and have no macOS notarization. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
+These packages are unsigned and have no macOS notarization. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
 
 | Platform | Verify one archive |
 | --- | --- |
@@ -88,7 +88,7 @@ Use **More → Save Preset** to export JSON. Load it via **More → Load Preset*
 | `llama` b13499 on Linux x64 | Qwen3 Embedding 0.6B Q8_0 on CPU, authenticated health checks under `/local`, embedding inference, stop and restart |
 | Legacy standalone `llama-server` and `ik_llama.cpp` | Help-text parsing fixtures only |
 
-The v0.1.1 candidate opened a window and ran authenticated CPU embedding requests before and after a server restart on Ubuntu 20.04.6 and 24.04 virtual desktops. On 20.04 the container's Mesa 21.2 software renderer failed to create a window. A test-only SwiftShader Vulkan driver worked. Graphics drivers are not bundled.
+In v0.1.1 testing, LlamaBay opened a window and ran authenticated CPU embedding requests before and after a server restart on Ubuntu 20.04.6 and 24.04 virtual desktops. On 20.04 the container's Mesa 21.2 software renderer failed to create a window. A test-only SwiftShader Vulkan driver worked. Graphics drivers are not bundled.
 
 Native Windows and macOS desktop interaction, GPU inference and chat remain unverified. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
 
@@ -200,7 +200,7 @@ Read the [community guidelines](CODE_OF_CONDUCT.md), [CONTRIBUTING.md](CONTRIBUT
 
 ## Roadmap
 
-**v0.1.1** targets wider Linux compatibility, native package checks and draft recovery. See the [release guide](docs/RELEASING.md).
+**v0.1.1** improves Linux compatibility and adds native package checks and draft recovery. See the [release guide](docs/RELEASING.md).
 
 **Planned for v0.2**
 

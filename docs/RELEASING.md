@@ -2,7 +2,7 @@
 
 ## Prepare a candidate
 
-1. Bump the workspace version in `Cargo.toml`, update the two local packages in `Cargo.lock`, and record changes in `CHANGELOG.md`. Keep the README download links on a published release until the new version is public.
+1. Bump the workspace version in `Cargo.toml`, update the two local packages in `Cargo.lock`, and date the release entry in `CHANGELOG.md`. Keep the README download links on a published release until the new version is public.
 2. Run the [contributor checks](../CONTRIBUTING.md) and push the reviewed commit to `main`. Check the CI run for that exact commit.
 3. In Actions, choose **Release → Run workflow**, select the commit's branch and keep **dry_run** checked. Alternatively push the same commit to a temporary branch such as `release-check/0.1.1`. Both produce test artifacts only. Remove the temporary branch after verification.
 4. Check the three archives and `SHA256SUMS.txt` from the same run. Each native runner extracts the archive, checks the documentation and starts the bundled executable with `--version` and `--help`. These checks do not exercise a desktop or model inference.
@@ -31,7 +31,7 @@ git tag -a v0.1.1 <verified-commit> -m "LlamaBay v0.1.1"
 git push origin refs/tags/v0.1.1
 ```
 
-The Release workflow verifies the tag against Cargo, rebuilds and checks all three archives, generates checksums and creates a draft. Inspect all four uploaded files, the notes, platform requirements and signing status. A maintainer publishes the draft manually. Check anonymous downloads and checksums, then update both README download tables and examples to the published version.
+The Release workflow verifies the tag against Cargo, rebuilds and checks all three archives, generates checksums and creates a draft from the matching changelog entry. It compares the SHA-256 of all four uploaded assets with GitHub’s stored digests. Inspect all four uploaded files, the notes, platform requirements and signing status. A maintainer publishes the draft manually. Check anonymous downloads and checksums, then update both README download tables and examples to the published version.
 
 ## Recover a failed draft
 

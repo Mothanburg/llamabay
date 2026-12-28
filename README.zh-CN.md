@@ -20,9 +20,9 @@
 
 ## 下载最新版本
 
-查看 [最新正式版](https://github.com/Mothanburg/llamabay/releases/latest) 或从下表直接下载 v0.1.0。
+查看 [最新正式版](https://github.com/Mothanburg/llamabay/releases/latest)。下表提供已发布版本的直接下载链接。
 
-> **Linux 用户请注意**　v0.1.0 的 Linux 包要求 glibc 2.43 或更高。用 `getconf GNU_LIBC_VERSION` 查看本机版本。Ubuntu 20.04、22.04、24.04 等系统请先[从源码构建](#build)。v0.1.1 的构建目标为 glibc 2.31。
+> **Linux 兼容性**　v0.1.1 支持 glibc 2.31 及以上，v0.1.0 要求 2.43 及以上。用 `getconf GNU_LIBC_VERSION` 查看系统版本。如需[从源码构建](#build)，请先安装图形开发依赖。
 
 | 平台 | 发布包 | 包含内容 |
 | :--- | :--- | :--- |
@@ -31,7 +31,7 @@
 | Linux x64 | [`llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、许可证与说明文档 |
 | 校验和 | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/SHA256SUMS.txt) | 全部发布包的 SHA-256 校验值 |
 
-v0.1.0 发布包未签名，也未通过 macOS 公证。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
+发布包未签名，也未通过 macOS 公证。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
 
 | 平台 | 校验单个压缩包 |
 | --- | --- |
@@ -88,7 +88,7 @@ install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llam
 | `llama` b13499，Linux x64 | Qwen3 Embedding 0.6B Q8_0 的 CPU 加载、`/local` 认证探活、嵌入推理、停止与重启 |
 | 旧版独立 `llama-server`、`ik_llama.cpp` | 仅测试帮助文本解析 |
 
-v0.1.1 候选包已在 Ubuntu 20.04.6 和 24.04 虚拟桌面开窗，重启服务前后均成功完成带认证的 CPU 嵌入推理。20.04 容器自带的 Mesa 21.2 软件渲染器未能创建窗口，改用测试环境提供的 Vulkan SwiftShader 后成功。发布包不包含图形驱动。
+v0.1.1 已在 Ubuntu 20.04.6 和 24.04 虚拟桌面开窗，重启服务前后均成功完成带认证的 CPU 嵌入推理。20.04 容器自带的 Mesa 21.2 软件渲染器未能创建窗口，改用测试环境提供的 Vulkan SwiftShader 后成功。发布包不包含图形驱动。
 
 尚未实机验证 Windows 和 macOS 桌面交互、GPU 推理及聊天推理。请通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈具体系统、服务版本和后端。
 

@@ -25,7 +25,7 @@ body:
     id: llamabay_version
     attributes:
       label: LlamaBay Version
-      placeholder: "e.g. v0.1.0 or commit hash"
+      placeholder: "e.g. v0.1.1 or commit hash"
     validations:
       required: true
   - type: input

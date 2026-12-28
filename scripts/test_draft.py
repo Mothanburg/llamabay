@@ -17,7 +17,12 @@ case "$1 $2" in
     printf '{"path":".github/workflows/release.yml","event":"push","head_repository":{"full_name":"example/app"},"head_branch":"v0.1.1","head_sha":"%s"}' "$SOURCE_SHA" ;;
   "release view")
     [[ -f created || -f ../created || -f existing || -f ../existing ]] || exit 1
-    echo '{"isDraft":true,"assets":[{"state":"uploaded"},{"state":"uploaded"},{"state":"uploaded"},{"state":"uploaded"}],"url":"draft-url"}' ;;
+    echo 23 ;;
+  "api repos/example/app/releases/23")
+    sha256sum llamabay-* SHA256SUMS.txt | jq -Rn '
+      {draft:true,tag_name:"v0.1.1",html_url:"draft-url",assets:[
+        inputs | split("  ") | {name:.[1],state:"uploaded",digest:("sha256:" + .[0])}
+      ]}' ;;
   "release create") printf '%s\\n' "$@" > ../created ;;
   *) exit 2 ;;
 esac
@@ -29,6 +34,7 @@ class DraftTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        (self.root / "CHANGELOG.md").write_text("## [0.1.1] - 2026-12-28\nNew build\n## [0.1.0]\nOld build\n")
         gh = self.root / "gh"
         gh.write_text(MOCK)
         gh.chmod(0o755)
@@ -54,6 +60,17 @@ class DraftTests(unittest.TestCase):
         self.assertIn("--draft", args)
         self.assertIn("--verify-tag", args)
         self.assertIn("SHA256SUMS.txt", args)
+
+        notes = (self.root / "release_notes.md").read_text()
+        self.assertIn("New build", notes)
+        self.assertNotIn("Old build", notes)
+
+    def test_rejects_mismatched_uploaded_digest(self):
+        gh = self.root / "gh"
+        gh.write_text(MOCK.replace("sha256:", "wrong:"))
+        result = self.create()
+        self.assertTrue((self.root / "created").exists())
+        self.assertNotEqual(result.returncode, 0)
 
     def test_rejects_unrelated_run(self):
         self.assertNotEqual(self.create(sha="other").returncode, 0)

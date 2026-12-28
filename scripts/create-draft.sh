@@ -24,27 +24,47 @@ files=(
 cd dist
 test "$(find . -mindepth 1 | wc -l)" -eq 4
 sha256sum "${files[@]}" | cmp - SHA256SUMS.txt
+changes=$(awk -v version="[${TAG#v}]" '
+  $1 == "##" && found { exit }
+  $1 == "##" && $2 == version { found=1; next }
+  found { print }
+' ../CHANGELOG.md)
+[[ -n $changes ]] || { echo "Missing changelog entry for $TAG" >&2; exit 1; }
+
 cat > ../release_notes.md <<EOF
 ## LlamaBay $TAG
+$changes
 
-Desktop launcher for [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). Install llama.cpp separately.
-See the [changelog](https://github.com/$repo/blob/$TAG/CHANGELOG.md) and [setup guide](https://github.com/$repo/blob/$TAG/README.md#quick-start).
+### Installation
 
-### Downloads
+Install [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) separately. See the [quick start](https://github.com/$repo/blob/$TAG/README.md#quick-start) or [中文指南](https://github.com/$repo/blob/$TAG/README.zh-CN.md#快速启动).
 
-- Windows x64 — ${files[1]}
-- macOS 13+ on Apple Silicon — ${files[0]}
-- Linux x64 — ${files[2]}
+| Platform | Archive |
+| --- | --- |
+| Windows x64 | \`${files[1]}\` |
+| macOS 13+ on Apple Silicon | \`${files[0]}\` |
+| Linux x64 | \`${files[2]}\` |
 
-Linux x64 requires glibc 2.31 or newer.
+### Verification
 
-These packages are unsigned and have no macOS notarization. Download SHA256SUMS.txt from this release and match the digest for your archive before opening it.
+The binaries are unsigned and the macOS app has no notarization. Download \`SHA256SUMS.txt\` from this release and compare the digest for your file before opening it.
 
-- Windows PowerShell — Get-FileHash ${files[1]} -Algorithm SHA256
-- macOS — shasum -a 256 ${files[0]}
-- Linux — sha256sum ${files[2]}
+- Windows PowerShell — \`Get-FileHash ${files[1]} -Algorithm SHA256\`
+- macOS — \`shasum -a 256 ${files[0]}\`
+- Linux — \`sha256sum ${files[2]}\`
 EOF
 gh release create "$TAG" "${files[@]}" SHA256SUMS.txt --repo "$repo" \
   --verify-tag --draft --title "LlamaBay $TAG" --notes-file ../release_notes.md
-gh release view "$TAG" --repo "$repo" --json isDraft,assets,url |
-  jq -er 'select(.isDraft and (.assets | length == 4) and all(.assets[]; .state == "uploaded")) | .url'
+id=$(gh release view "$TAG" --repo "$repo" --json databaseId --jq .databaseId)
+gh api "repos/$repo/releases/$id" > ../draft.json
+jq -er --arg tag "$TAG" '
+  select(.draft and .tag_name == $tag and (.assets | length == 4)
+         and all(.assets[]; .state == "uploaded")) | .html_url
+' ../draft.json
+# Compare our own fixed list of filenames with the digests GitHub stored.
+for asset in "${files[@]}" SHA256SUMS.txt; do
+  digest=$(sha256sum "$asset" | cut -d" " -f1)
+  jq -e --arg name "$asset" --arg digest "sha256:$digest" \
+    'any(.assets[]; .name == $name and .digest == $digest)' ../draft.json >/dev/null
+  echo "$digest  $asset"
+done

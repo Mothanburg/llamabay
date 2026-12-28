@@ -113,6 +113,12 @@ jobs:
           echo "version_tag=${version_tag}" >> "${GITHUB_OUTPUT}"
           echo "bundle_version=${ws_version}" >> "${GITHUB_OUTPUT}"
 
+      - name: Match bundled download links and checksum examples to the tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          sed -E -i.bak "s/llamabay-v[0-9.]+-/llamabay-$GITHUB_REF_NAME-/g; s@/releases/download/v[0-9.]+/@/releases/download/$GITHUB_REF_NAME/@g" README.md README.zh-CN.md
+
       - name: Embed Windows application icon
         if: runner.os == 'Windows'
         shell: pwsh
