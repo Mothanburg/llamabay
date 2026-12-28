@@ -285,6 +285,8 @@ jobs:
           Verify the archive before opening it. macOS and Windows may show publisher warnings.
           EOF
           gh release create "${tag}" dist/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
             --draft \
             --title "LlamaBay ${tag}" \
             --notes-file release_notes.md
