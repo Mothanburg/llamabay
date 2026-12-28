@@ -125,6 +125,7 @@ pub struct LaunchRequest {
     pub health_url: Option<String>,
     pub web_url: Option<String>,
     pub health_timeout: Duration,
+    pub(crate) health_key: Option<String>,
 }
 
 impl LaunchRequest {
@@ -134,9 +135,18 @@ impl LaunchRequest {
             working_dir: None,
             health_url: None,
             web_url: None,
+            health_key: None,
             health_timeout: Duration::from_secs(DEFAULT_HEALTH_TIMEOUT_SECS),
         }
     }
+}
+
+#[derive(Clone)]
+struct HealthCheck {
+    url: String,
+    web_url: String,
+    key: Option<String>,
+    timeout: Duration,
 }
 
 struct ActiveProcess {
@@ -145,6 +155,8 @@ struct ActiveProcess {
     child: Arc<Mutex<Option<Child>>>,
     stopping: Arc<AtomicBool>,
     cancel_health: Arc<AtomicBool>,
+    health: Option<HealthCheck>,
+    exited: Arc<AtomicBool>,
     #[cfg(windows)]
     _job: Option<WindowsJob>,
 }
@@ -237,6 +249,42 @@ impl LlamaServerRunner {
             .lock()
             .map(|b| b.snapshot())
             .unwrap_or_else(|_| (0, Vec::new()))
+    }
+
+    pub fn sync_logs(&self, seen: &mut u64, lines: &mut Vec<String>) -> bool {
+        let Ok(buf) = self.logs.lock() else {
+            return false;
+        };
+        if *seen == buf.version {
+            return false;
+        }
+        let added = buf.version.wrapping_sub(*seen) as usize;
+        let keep = buf.len().saturating_sub(added).min(lines.len());
+        lines.drain(..lines.len() - keep);
+        lines.extend(buf.lines.iter().skip(keep).cloned());
+        *seen = buf.version;
+        true
+    }
+
+    /// The Linux parent-death signal is tied to the spawning thread. Keep that
+    /// thread alive until the watcher has reaped the server.
+    pub fn start_background(
+        mut self,
+        req: LaunchRequest,
+    ) -> mpsc::Receiver<(Self, Result<u32, String>)> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let result = self.start(req);
+            let child = self.active.as_ref().map(|a| Arc::downgrade(&a.child));
+            if tx.send((self, result)).is_ok()
+                && let Some(child) = child
+            {
+                while child.strong_count() > 0 {
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        rx
     }
 
     pub fn clear_logs(&self) {
@@ -339,11 +387,12 @@ impl LlamaServerRunner {
         let stopping = Arc::new(AtomicBool::new(false));
         let cancel_health = Arc::new(AtomicBool::new(false));
 
+        let exited = Arc::new(AtomicBool::new(false));
         // Background watcher thread monitoring child exit.
         {
             let child_watch = child_arc.clone();
             let stopping_watch = stopping.clone();
-            let cancel_watch = cancel_health.clone();
+            let cancel_watch = exited.clone();
             let state_watch = self.state.clone();
             let active_run_watch = self.active_run_id.clone();
             let tx_watch = self.tx.clone();
@@ -401,13 +450,17 @@ impl LlamaServerRunner {
         }
 
         // Background `/health` poller thread.
-        if let Some(health_url) = req.health_url {
-            let web_url = req.web_url.unwrap_or_else(|| health_url.clone());
+        let health = req.health_url.map(|url| HealthCheck {
+            web_url: req.web_url.clone().unwrap_or_else(|| url.clone()),
+            url,
+            key: req.health_key,
+            timeout: req.health_timeout,
+        });
+        if let Some(check) = health.clone() {
             spawn_health_poller(
                 run_id,
-                health_url,
-                web_url,
-                req.health_timeout,
+                check,
+                exited.clone(),
                 cancel_health.clone(),
                 self.active_run_id.clone(),
                 self.state.clone(),
@@ -428,6 +481,8 @@ impl LlamaServerRunner {
             child: child_arc,
             stopping,
             cancel_health,
+            health,
+            exited,
             #[cfg(windows)]
             _job: job,
         });
@@ -436,15 +491,14 @@ impl LlamaServerRunner {
     }
 
     /// Re-run `/health` polling on an active process (e.g. after transitioning to `Unhealthy`).
-    pub fn retry_health_check(
-        &mut self,
-        health_url: String,
-        web_url: String,
-        timeout: Duration,
-    ) -> bool {
+    pub fn retry_health_check(&mut self) -> bool {
         let Some(active) = self.active.as_mut() else {
             return false;
         };
+        let Some(check) = active.health.clone() else {
+            return false;
+        };
+        let exited = active.exited.clone();
         let run_id = active.run_id;
         active.cancel_health.store(true, Ordering::SeqCst);
         let new_cancel = Arc::new(AtomicBool::new(false));
@@ -453,9 +507,8 @@ impl LlamaServerRunner {
         self.set_state(run_id, ServerState::Loading);
         spawn_health_poller(
             run_id,
-            health_url,
-            web_url,
-            timeout,
+            check,
+            exited,
             new_cancel,
             self.active_run_id.clone(),
             self.state.clone(),
@@ -635,9 +688,8 @@ fn push_ring_log(logs: &Arc<Mutex<LogRingBuffer>>, line: &str) {
 #[allow(clippy::too_many_arguments)]
 fn spawn_health_poller(
     run_id: u64,
-    health_url: String,
-    web_url: String,
-    timeout: Duration,
+    check: HealthCheck,
+    exited: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
     active_run_id: Arc<AtomicU64>,
     state: Arc<Mutex<ServerState>>,
@@ -645,100 +697,84 @@ fn spawn_health_poller(
     tx: mpsc::Sender<RunnerEvent>,
 ) {
     thread::spawn(move || {
-        poll_health_loop(
-            run_id,
-            &health_url,
-            &web_url,
+        let HealthCheck {
+            url: health_url,
+            web_url,
+            key,
             timeout,
-            cancel,
-            active_run_id,
-            state,
-            logs,
-            tx,
-        );
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn poll_health_loop(
-    run_id: u64,
-    health_url: &str,
-    web_url: &str,
-    timeout: Duration,
-    cancel: Arc<AtomicBool>,
-    active_run_id: Arc<AtomicU64>,
-    state: Arc<Mutex<ServerState>>,
-    logs: Arc<Mutex<LogRingBuffer>>,
-    tx: mpsc::Sender<RunnerEvent>,
-) {
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_millis(1500)))
-        .http_status_as_error(false)
-        .build();
-    let agent: ureq::Agent = config.into();
-    let deadline = Instant::now() + timeout;
-    let mut marked_loading = false;
-
-    while !cancel.load(Ordering::SeqCst) && active_run_id.load(Ordering::SeqCst) == run_id {
-        if let Ok(resp) = agent.get(health_url).call() {
-            let status = resp.status().as_u16();
-            if (200..300).contains(&status) {
-                if !cancel.load(Ordering::SeqCst) && active_run_id.load(Ordering::SeqCst) == run_id
-                {
-                    if let Ok(mut st) = state.lock() {
-                        *st = ServerState::Ready;
+        } = check;
+        let current = || {
+            !cancel.load(Ordering::SeqCst)
+                && !exited.load(Ordering::SeqCst)
+                && active_run_id.load(Ordering::SeqCst) == run_id
+        };
+        let publish = |new_state: ServerState| {
+            if let Ok(mut st) = state.lock()
+                && current()
+                && *st != new_state
+            {
+                *st = new_state.clone();
+                let _ = tx.send(RunnerEvent::StateChanged {
+                    run_id,
+                    state: new_state,
+                });
+                return true;
+            }
+            false
+        };
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_millis(1500)))
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build();
+        let agent: ureq::Agent = config.into();
+        let deadline = Instant::now() + timeout;
+        // Only send credentials to a literal loopback socket. The plan maps wildcard
+        // binds and localhost to IP literals. Never follow a redirect or use a proxy.
+        let local = health_url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split('/').next())
+            .and_then(|addr| addr.parse::<std::net::SocketAddr>().ok())
+            .is_some_and(|addr| addr.ip().is_loopback());
+        while current() {
+            let mut req = agent.get(&health_url);
+            if local && let Some(key) = key.as_ref() {
+                req = req.header("Authorization", format!("Bearer {key}"));
+            }
+            let status = req.call().ok().map(|r| r.status().as_u16());
+            let message = match status {
+                Some(200..=299) => {
+                    if publish(ServerState::Ready) {
+                        let _ = tx.send(RunnerEvent::HealthReady { run_id, web_url });
                     }
-                    let _ = tx.send(RunnerEvent::StateChanged {
-                        run_id,
-                        state: ServerState::Ready,
+                    return;
+                }
+                Some(401 | 403) => Some(crate::i18n::tr("validation.health_auth")),
+                Some(300..=399) => Some("Health check refused a redirect".into()),
+                other => {
+                    publish(if other == Some(503) {
+                        ServerState::Loading
+                    } else {
+                        ServerState::Starting
                     });
-                    let _ = tx.send(RunnerEvent::HealthReady {
-                        run_id,
-                        web_url: web_url.to_string(),
-                    });
+                    (Instant::now() >= deadline).then(|| match other {
+                        Some(503) => "Model still loading (HTTP 503)".into(),
+                        Some(code) => format!("Health check failed (HTTP {code})"),
+                        None => "Could not connect to the health endpoint".into(),
+                    })
+                }
+            };
+            if let Some(message) = message {
+                if publish(ServerState::Unhealthy(message.clone())) {
+                    push_ring_log(&logs, &format!("[llamabay] {message}"));
+                    let _ = tx.send(RunnerEvent::HealthTimeout { run_id, message });
                 }
                 return;
             }
-            if status == 503
-                && !marked_loading
-                && !cancel.load(Ordering::SeqCst)
-                && active_run_id.load(Ordering::SeqCst) == run_id
-            {
-                marked_loading = true;
-                if let Ok(mut st) = state.lock()
-                    && matches!(*st, ServerState::Starting)
-                {
-                    *st = ServerState::Loading;
-                    let _ = tx.send(RunnerEvent::StateChanged {
-                        run_id,
-                        state: ServerState::Loading,
-                    });
-                }
-            }
+            thread::sleep(Duration::from_millis(200));
         }
-
-        if Instant::now() >= deadline {
-            if !cancel.load(Ordering::SeqCst) && active_run_id.load(Ordering::SeqCst) == run_id {
-                let msg = "health check timed out while process is still running".to_string();
-                push_ring_log(&logs, &format!("[llamabay] {msg}"));
-                let unhealthy = ServerState::Unhealthy(msg.clone());
-                if let Ok(mut st) = state.lock() {
-                    *st = unhealthy.clone();
-                }
-                let _ = tx.send(RunnerEvent::StateChanged {
-                    run_id,
-                    state: unhealthy,
-                });
-                let _ = tx.send(RunnerEvent::HealthTimeout {
-                    run_id,
-                    message: msg,
-                });
-            }
-            return;
-        }
-
-        thread::sleep(Duration::from_millis(200));
-    }
+    });
 }
 
 /// Strip ANSI CSI (`ESC [ ...`) and OSC (`ESC ] ... BEL/ST`) escape sequences from log lines.

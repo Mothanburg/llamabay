@@ -155,12 +155,18 @@ pub fn detect_default_binary_with_options(
     timeout: Duration,
     cancel: Option<&AtomicBool>,
 ) -> Option<(BinaryInfo, String)> {
+    let deadline = Instant::now() + timeout;
     for name in ["llama", "llama-server"] {
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             return None;
         }
         if let Some(path) = find_in_path(name)
-            && let Ok(probed) = probe_binary_with_options(&path, None, timeout, cancel)
+            && let Ok(probed) = probe_binary_with_options(
+                &path,
+                None,
+                deadline.saturating_duration_since(Instant::now()),
+                cancel,
+            )
         {
             return Some(probed);
         }
@@ -193,32 +199,47 @@ pub fn probe_binary_with_options(
         )));
     }
 
+    let deadline = Instant::now() + timeout;
     let (mode, help_text) = if let Some(override_sub) = subcommand_override {
         let trimmed = override_sub.trim();
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
-            let out = run_capture_with_options(executable, &["--help"], timeout, cancel)?;
+            let out = run_capture_with_options(executable, &["--help"], deadline, cancel)?;
             (BinaryMode::Standalone, out)
         } else {
-            let out = run_capture_with_options(executable, &[trimmed, "--help"], timeout, cancel)?;
+            let out = run_capture_with_options(executable, &[trimmed, "--help"], deadline, cancel)?;
             (BinaryMode::UnifiedSubcommand(trimmed.to_string()), out)
         }
     } else {
-        detect_mode_and_help(executable, timeout, cancel)?
+        detect_mode_and_help(executable, deadline, cancel)?
     };
 
-    let version_raw = run_capture_with_options(executable, &["--version"], timeout, cancel)
+    if !looks_like_server_help(&help_text)
+        || !crate::catalog::Catalog::from_help(&help_text).contains_flag("--port")
+    {
+        return Err(ProbeError::new(format!(
+            "{} --help did not return server options (--port and --host). Check the launch mode.",
+            mode.display_badge()
+        )));
+    }
+    let version_raw = run_capture_with_options(executable, &["--version"], deadline, cancel)
         .or_else(|err| {
             if err.is_cancelled || err.is_timeout {
                 return Err(err);
             }
             match &mode {
                 BinaryMode::UnifiedSubcommand(sub) => {
-                    run_capture_with_options(executable, &[sub, "--version"], timeout, cancel)
+                    run_capture_with_options(executable, &[sub, "--version"], deadline, cancel)
                 }
                 BinaryMode::Standalone => Ok(String::new()),
             }
         })
-        .unwrap_or_default();
+        .or_else(|e| {
+            if e.is_timeout || e.is_cancelled {
+                Err(e)
+            } else {
+                Ok(String::new())
+            }
+        })?;
 
     let version_short = summarize_version(&version_raw);
     let info = BinaryInfo {
@@ -232,7 +253,7 @@ pub fn probe_binary_with_options(
 
 fn detect_mode_and_help(
     executable: &Path,
-    timeout: Duration,
+    deadline: Instant,
     cancel: Option<&AtomicBool>,
 ) -> Result<(BinaryMode, String), ProbeError> {
     let stem = executable
@@ -244,7 +265,7 @@ fn detect_mode_and_help(
     let prefer_unified = stem == "llama";
 
     let try_sub = |sub: &str| -> Result<Option<(BinaryMode, String)>, ProbeError> {
-        match run_capture_with_options(executable, &[sub, "--help"], timeout, cancel) {
+        match run_capture_with_options(executable, &[sub, "--help"], deadline, cancel) {
             Ok(out) if looks_like_server_help(&out) => {
                 Ok(Some((BinaryMode::UnifiedSubcommand(sub.to_string()), out)))
             }
@@ -255,6 +276,21 @@ fn detect_mode_and_help(
     };
 
     if prefer_unified {
+        // Some unified CLIs delegate both serve and server to a detached
+        // shared router. Only select the foreground entry if explicitly listed.
+        match run_capture_with_options(executable, &["help", "all"], deadline, cancel) {
+            Ok(commands)
+                if commands
+                    .lines()
+                    .any(|line| line.split_whitespace().next() == Some("serve-child")) =>
+            {
+                if let Some(found) = try_sub("serve-child")? {
+                    return Ok(found);
+                }
+            }
+            Err(err) if err.is_cancelled || err.is_timeout => return Err(err),
+            _ => {}
+        }
         for sub in ["serve", "server"] {
             if let Some(found) = try_sub(sub)? {
                 return Ok(found);
@@ -262,7 +298,7 @@ fn detect_mode_and_help(
         }
     }
 
-    match run_capture_with_options(executable, &["--help"], timeout, cancel) {
+    match run_capture_with_options(executable, &["--help"], deadline, cancel) {
         Ok(out) if looks_like_server_help(&out) => return Ok((BinaryMode::Standalone, out)),
         Ok(_) => {}
         Err(err) if err.is_cancelled || err.is_timeout => return Err(err),
@@ -297,13 +333,17 @@ pub fn looks_like_server_help(text: &str) -> bool {
 fn run_capture_with_options(
     executable: &Path,
     args: &[&str],
-    timeout: Duration,
+    deadline: Instant,
     cancel: Option<&AtomicBool>,
 ) -> Result<String, ProbeError> {
     if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
         return Err(ProbeError::cancelled());
     }
 
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Err(ProbeError::timeout(executable, timeout));
+    }
     let mut cmd = Command::new(executable);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -335,17 +375,18 @@ fn run_capture_with_options(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
+    const LIMIT: u64 = 2 * 1024 * 1024;
     let stdout_thread = thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe {
-            let _ = r.read_to_end(&mut buf);
+        if let Some(r) = stdout_pipe {
+            let _ = r.take(LIMIT + 1).read_to_end(&mut buf);
         }
         buf
     });
     let stderr_thread = thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe {
-            let _ = r.read_to_end(&mut buf);
+        if let Some(r) = stderr_pipe {
+            let _ = r.take(LIMIT + 1).read_to_end(&mut buf);
         }
         buf
     });
@@ -359,7 +400,6 @@ fn run_capture_with_options(
         let _ = child.wait();
     };
 
-    let deadline = Instant::now() + timeout;
     let status = loop {
         if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
             kill_probe_child(&mut child);
@@ -386,8 +426,28 @@ fn run_capture_with_options(
         thread::sleep(Duration::from_millis(20));
     };
 
-    let stdout_bytes = stdout_thread.join().unwrap_or_default();
-    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    while !stdout_thread.is_finished() || !stderr_thread.is_finished() {
+        if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) || Instant::now() >= deadline {
+            kill_probe_child(&mut child);
+            return Err(if Instant::now() >= deadline {
+                ProbeError::timeout(executable, timeout)
+            } else {
+                ProbeError::cancelled()
+            });
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let collect = |t: thread::JoinHandle<Vec<u8>>| {
+        let bytes = t
+            .join()
+            .map_err(|_| ProbeError::new("probe reader failed"))?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(ProbeError::new("probe output exceeded 2 MiB"));
+        }
+        Ok(bytes)
+    };
+    let stdout_bytes = collect(stdout_thread)?;
+    let stderr_bytes = collect(stderr_thread)?;
 
     let stdout = String::from_utf8_lossy(&stdout_bytes);
     let stderr = String::from_utf8_lossy(&stderr_bytes);
@@ -417,6 +477,12 @@ pub fn summarize_version(raw: &str) -> String {
         if trimmed.is_empty() {
             continue;
         }
+        if let Some((_, build)) = trimmed.split_once("build ") {
+            let digits: String = build.chars().take_while(char::is_ascii_digit).collect();
+            if !digits.is_empty() {
+                return format!("b{digits}");
+            }
+        }
         if let Some(rest) = trimmed.strip_prefix("version:") {
             return rest.trim().to_string();
         }
@@ -442,7 +508,8 @@ pub fn probe_devices_with_options(
         BinaryMode::UnifiedSubcommand(sub) => vec![sub.as_str(), "--list-devices"],
         BinaryMode::Standalone => vec!["--list-devices"],
     };
-    let output = run_capture_with_options(&binary.executable, &args, timeout, cancel)?;
+    let output =
+        run_capture_with_options(&binary.executable, &args, Instant::now() + timeout, cancel)?;
     Ok(parse_devices_output(&output))
 }
 

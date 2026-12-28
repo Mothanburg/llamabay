@@ -4,11 +4,12 @@
 
 use std::rc::Rc;
 
+use gpui_kit::InteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
@@ -119,7 +120,7 @@ impl LlamaBayApp {
         if let Some(url) = endpoint_hint {
             bar = bar.child(
                 div()
-                    .text_xs()
+                    .text_size(px(13.))
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_color(cx.theme().muted_foreground)
                     .child(url),
@@ -131,7 +132,7 @@ impl LlamaBayApp {
 
     pub(crate) fn render_log_drawer(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected_idx = match self.view.drawer_tab {
@@ -186,7 +187,9 @@ impl LlamaBayApp {
         let content: gpui_kit::AnyElement = match self.view.drawer_tab {
             DrawerTab::Logs => self.render_logs_tab(cx).into_any_element(),
             DrawerTab::Command => self.render_command_tab(cx).into_any_element(),
-            DrawerTab::StatusApi => self.render_status_api_tab(cx).into_any_element(),
+            DrawerTab::StatusApi => self
+                .render_status_api_tab(window.viewport_size().width < px(760.), cx)
+                .into_any_element(),
         };
 
         v_flex()
@@ -194,13 +197,36 @@ impl LlamaBayApp {
             .bg(cx.theme().background)
             .border_t_1()
             .border_color(cx.theme().border)
+            .child(
+                div()
+                    .w(px(56.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(cx.theme().muted_foreground.opacity(0.55))
+                    .mx_auto(),
+            )
             .child(tab_bar)
             .child(div().flex_1().min_h_0().w_full().child(content))
     }
 
     fn render_logs_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.filtered_logs.len();
-        let count_tag = i18n::tr_fmt("drawer.logs_count", &[("count", &count.to_string())]);
+        let count = if self.view.log_filter_query.trim().is_empty() {
+            self.runtime.logs.len()
+        } else {
+            self.filtered_logs.len()
+        };
+        let filtering = !self.view.log_filter_query.trim().is_empty();
+        let count_tag = if filtering {
+            i18n::tr_fmt(
+                "release.matches",
+                &[
+                    ("matches", &count.to_string()),
+                    ("total", &self.runtime.logs.len().to_string()),
+                ],
+            )
+        } else {
+            i18n::tr_fmt("drawer.logs_count", &[("count", &count.to_string())])
+        };
 
         let body: gpui_kit::AnyElement = if count == 0 {
             div()
@@ -208,13 +234,41 @@ impl LlamaBayApp {
                 .min_h_0()
                 .w_full()
                 .p_4()
-                .text_xs()
+                .text_size(px(13.))
                 .text_color(cx.theme().muted_foreground)
-                .child(i18n::tr("drawer.logs_empty"))
+                .child(i18n::tr(if filtering && !self.runtime.logs.is_empty() {
+                    "release.no_logs"
+                } else if self.view.logs_cleared {
+                    "release.cleared"
+                } else if self.runtime.server_state.is_active() {
+                    "release.waiting"
+                } else {
+                    "drawer.logs_empty"
+                }))
+                .children(filtering.then(|| {
+                    Button::new("clear-log-filter")
+                        .small()
+                        .label(i18n::tr("release.clear"))
+                        .on_click(cx.listener(|a, _, w, cx| {
+                            a.log_filter_input
+                                .update(cx, |s, cx| s.set_value("", w, cx))
+                        }))
+                }))
                 .into_any_element()
         } else {
+            // GPUI measures the width of the first rendered row. Give every
+            // virtual row enough room for the longest line in this snapshot.
+            let width = px(24.
+                + self
+                    .runtime
+                    .logs
+                    .iter()
+                    .map(String::len)
+                    .max()
+                    .unwrap_or_default() as f32
+                    * 8.);
             let item_sizes: Rc<Vec<Size<Pixels>>> =
-                Rc::new(vec![size(px(1600.0), px(LOG_ROW_HEIGHT_PX)); count]);
+                Rc::new(vec![size(width, px(LOG_ROW_HEIGHT_PX)); count]);
             let entity = cx.entity().clone();
             div()
                 .relative()
@@ -230,13 +284,13 @@ impl LlamaBayApp {
                             let mono = cx.theme().mono_font_family.clone();
                             let fg = cx.theme().foreground;
                             visible_range
-                                .filter_map(|ix| app.filtered_logs.get(ix))
+                                .filter_map(|ix| app.log_line(ix))
                                 .map(|line| {
                                     div()
                                         .h(px(LOG_ROW_HEIGHT_PX))
-                                        .w_full()
+                                        .w(width)
                                         .px_2()
-                                        .text_xs()
+                                        .text_size(px(13.))
                                         .font_family(mono.clone())
                                         .text_color(fg)
                                         .whitespace_nowrap()
@@ -249,6 +303,7 @@ impl LlamaBayApp {
                     .track_scroll(&self.log_scroll),
                 )
                 .child(Scrollbar::vertical(&self.log_scroll))
+                .child(Scrollbar::horizontal(&self.log_scroll))
                 .into_any_element()
         };
 
@@ -265,7 +320,9 @@ impl LlamaBayApp {
                     .border_color(cx.theme().border.opacity(0.6))
                     .child(
                         div()
-                            .w(px(240.0))
+                            .flex_1()
+                            .min_w(px(100.))
+                            .max_w(px(240.))
                             .child(Input::new(&self.log_filter_input).cleanable(true)),
                     )
                     .child(Tag::secondary().rounded_full().child(count_tag))
@@ -278,7 +335,7 @@ impl LlamaBayApp {
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1())
+                    .flex_wrap()
                     .child(
                         Button::new("btn-copy-logs")
                             .ghost()
@@ -334,64 +391,74 @@ impl LlamaBayApp {
             );
         }
 
-        let mut col = v_flex().size_full().p_3().gap_2().child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .flex_wrap()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child({
-                            let b = Button::new("cmd-bash")
-                                .xsmall()
-                                .label(i18n::tr("drawer.shell_bash"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.view.shell_kind = ShellKind::Bash;
-                                    cx.notify();
-                                }));
-                            if is_bash { b.primary() } else { b.ghost() }
-                        })
-                        .child({
-                            let b = Button::new("cmd-ps")
-                                .xsmall()
-                                .label(i18n::tr("drawer.shell_powershell"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.view.shell_kind = ShellKind::PowerShell;
-                                    cx.notify();
-                                }));
-                            if !is_bash { b.primary() } else { b.ghost() }
-                        }),
-                )
-                .child(actions_row),
-        );
+        let mut col = v_flex()
+            .w_full()
+            .p_3()
+            .gap_2()
+            .child(i18n::tr("release.next_command"))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child({
+                                let b = Button::new("cmd-bash")
+                                    .xsmall()
+                                    .label(i18n::tr("drawer.shell_bash"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.view.shell_kind = ShellKind::Bash;
+                                        cx.notify();
+                                    }));
+                                if is_bash { b.primary() } else { b.ghost() }
+                            })
+                            .child({
+                                let b = Button::new("cmd-ps")
+                                    .xsmall()
+                                    .label(i18n::tr("drawer.shell_powershell"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.view.shell_kind = ShellKind::PowerShell;
+                                        cx.notify();
+                                    }));
+                                if !is_bash { b.primary() } else { b.ghost() }
+                            }),
+                    )
+                    .child(actions_row),
+            );
 
         if has_secrets {
             col = col.child(
                 div()
-                    .text_xs()
+                    .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
                     .child(i18n::tr("drawer.secrets_redacted_hint")),
             );
         }
 
-        col.child(
-            div()
-                .flex_1()
-                .w_full()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary.opacity(0.35))
-                .text_xs()
-                .font_family(cx.theme().mono_font_family.clone())
-                .child(cmd_text),
-        )
+        div()
+            .id("command-scroll")
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(
+                col.child(
+                    div()
+                        .w_full()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary.opacity(0.35))
+                        .text_size(px(13.))
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(wrap_command(&cmd_text, 80)),
+                ),
+            )
     }
 
-    fn render_status_api_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_api_tab(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let is_ready = matches!(self.runtime.server_state, ServerState::Ready);
         let is_unhealthy = matches!(self.runtime.server_state, ServerState::Unhealthy(_));
         let is_active = self.runtime.server_state.is_active();
@@ -403,22 +470,15 @@ impl LlamaBayApp {
                 .as_ref()
                 .is_some_and(|p| p.endpoint != self.editor.draft_plan.endpoint);
 
-        let alias = {
-            let a = self.get_param_text("--alias");
-            if a.is_empty() { None } else { Some(a) }
-        };
-        let curl = endpoint.curl_snippet(alias.as_deref());
+        let curl = endpoint.curl_snippet(None);
         let validation = &self.editor.draft_plan.validation;
 
-        let mut left = v_flex().flex_1().min_w(px(280.0)).gap_2();
-        if is_unhealthy {
+        let mut left = v_flex().w_full().gap_2();
+        if let ServerState::Unhealthy(reason) = &self.runtime.server_state {
             left = left.child(
                 v_flex()
                     .gap_1p5()
-                    .child(Alert::warning(
-                        "unhealthy-alert",
-                        i18n::tr("drawer.unhealthy_notice"),
-                    ))
+                    .child(Alert::warning("unhealthy-alert", reason.clone()))
                     .child(
                         Button::new("btn-retry-health")
                             .small()
@@ -447,7 +507,7 @@ impl LlamaBayApp {
                 );
                 left = left.child(
                     div()
-                        .text_xs()
+                        .text_size(px(13.))
                         .font_semibold()
                         .text_color(cx.theme().danger)
                         .child(heading),
@@ -458,9 +518,11 @@ impl LlamaBayApp {
                         h_flex()
                             .gap_2()
                             .items_center()
+                            .flex_wrap()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .w_full()
+                                    .text_size(px(13.))
                                     .text_color(cx.theme().danger)
                                     .child(format!("• {}", err.message)),
                             )
@@ -471,12 +533,7 @@ impl LlamaBayApp {
                                         .xsmall()
                                         .label(key.clone())
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.syncing_inputs = true;
-                                            this.search_input.update(cx, |s, cx| {
-                                                s.set_value(key.clone(), window, cx);
-                                            });
-                                            this.syncing_inputs = false;
-                                            this.update_search_query(key.clone());
+                                            this.locate(&key, window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -491,7 +548,7 @@ impl LlamaBayApp {
                 );
                 left = left.child(
                     div()
-                        .text_xs()
+                        .text_size(px(13.))
                         .font_semibold()
                         .text_color(cx.theme().warning)
                         .child(heading),
@@ -499,7 +556,7 @@ impl LlamaBayApp {
                 for warn in &validation.warnings {
                     left = left.child(
                         div()
-                            .text_xs()
+                            .text_size(px(13.))
                             .text_color(cx.theme().warning)
                             .child(format!("• {}", warn.message)),
                     );
@@ -507,17 +564,37 @@ impl LlamaBayApp {
             }
         }
 
+        left = left
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .child(i18n::tr("release.next_command")),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .p_2()
+                    .rounded_md()
+                    .bg(cx.theme().secondary.opacity(0.35))
+                    .text_size(px(13.))
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(wrap_command(
+                        self.current_command_preview(),
+                        if narrow { 62 } else { 44 },
+                    )),
+            );
         let openai_url = endpoint.openai_base_url.clone();
         let anthropic_url = endpoint.anthropic_base_url.clone();
         let curl_copy = curl.clone();
 
-        let mut right = v_flex().flex_1().min_w(px(320.0)).gap_2().child(
+        let mut right = v_flex().w_full().gap_2().child(
             h_flex()
                 .gap_2()
                 .items_center()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(13.))
                         .font_semibold()
                         .child(i18n::tr("drawer.endpoints_heading")),
                 )
@@ -536,10 +613,18 @@ impl LlamaBayApp {
                 }),
         );
 
+        if endpoint.authenticated {
+            right = right.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(i18n::tr("release.auth_hint")),
+            );
+        }
         if endpoint_diverged {
             right = right.child(
                 div()
-                    .text_xs()
+                    .text_size(px(13.))
                     .text_color(cx.theme().muted_foreground)
                     .child(i18n::tr("drawer.active_endpoint_notice")),
             );
@@ -573,7 +658,7 @@ impl LlamaBayApp {
                             .items_center()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(13.))
                                     .text_color(cx.theme().muted_foreground)
                                     .child(i18n::tr("drawer.curl_snippet")),
                             )
@@ -594,20 +679,45 @@ impl LlamaBayApp {
                             .border_1()
                             .border_color(cx.theme().border)
                             .bg(cx.theme().secondary.opacity(0.35))
-                            .text_xs()
+                            .text_size(px(13.))
                             .font_family(cx.theme().mono_font_family.clone())
-                            .child(curl),
+                            .child(wrap_command(&curl, if narrow { 62 } else { 44 })),
                     ),
             );
 
-        h_flex()
-            .size_full()
-            .p_3()
-            .gap_4()
-            .items_start()
-            .flex_wrap()
-            .child(left)
-            .child(right)
+        if narrow {
+            div()
+                .id("api-stack")
+                .size_full()
+                .overflow_y_scrollbar()
+                .child(v_flex().w_full().p_3().gap_4().child(left).child(right))
+                .into_any_element()
+        } else {
+            h_flex()
+                .size_full()
+                .gap_3()
+                .child(
+                    div()
+                        .id("validation-scroll")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .p_3()
+                        .overflow_y_scrollbar()
+                        .child(left),
+                )
+                .child(
+                    div()
+                        .id("api-scroll")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .p_3()
+                        .overflow_y_scrollbar()
+                        .child(right),
+                )
+                .into_any_element()
+        }
     }
 }
 
@@ -632,13 +742,13 @@ fn endpoint_row(
             v_flex()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(13.))
                         .text_color(cx.theme().muted_foreground)
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(13.))
                         .font_family(cx.theme().mono_font_family.clone())
                         .child(url),
                 ),
@@ -650,4 +760,26 @@ fn endpoint_row(
                 .icon(IconName::Copy)
                 .on_click(on_copy),
         )
+}
+
+// Break long paths as well as words in the display only. Clipboard contents
+// always come directly from the launch plan.
+fn wrap_command(text: &str, width: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut col = 0;
+    for part in text.split_inclusive(' ') {
+        if col > 0 && col + part.chars().count() > width {
+            out.push('\n');
+            col = 0;
+        }
+        for ch in part.chars() {
+            if col == width {
+                out.push('\n');
+                col = 0;
+            }
+            out.push(ch);
+            col += 1;
+        }
+    }
+    out
 }

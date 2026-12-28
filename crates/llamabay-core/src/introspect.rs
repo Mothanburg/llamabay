@@ -233,13 +233,18 @@ fn parse_entry(
     let env_var = extract_env_var(&cleaned_lines);
     let default_value = extract_default_value(&cleaned_lines);
     let allowed_values = extract_allowed_values(&cleaned_lines, &value_hints);
-    let kind = infer_kind(
-        &value_hints,
-        negative_flag.is_some(),
-        allowed_values,
-        default_value.as_deref(),
-        &help_lower,
-    );
+    // FILE here is a repository-relative name, never a local path.
+    let kind = if flags.iter().any(|f| f == "--hf-file" || f == "-hff") {
+        InferredKind::Text
+    } else {
+        infer_kind(
+            &value_hints,
+            negative_flag.is_some(),
+            allowed_values,
+            default_value.as_deref(),
+            &help_lower,
+        )
+    };
 
     Some(IntrospectedParam {
         section: section.clone(),

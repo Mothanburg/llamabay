@@ -4,6 +4,7 @@
 //!    and frequency-ordered Accordion groups
 //! 3. Collapsible Extra CLI Arguments card
 
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::accordion::Accordion;
 use gpui_kit::component::alert::Alert;
@@ -11,7 +12,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
-use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
+use gpui_kit::{
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div, px,
+};
 use llamabay_core::catalog::ParamSpec;
 use llamabay_core::i18n;
 use llamabay_core::overlay::GroupId;
@@ -142,9 +145,19 @@ impl LlamaBayApp {
         container = container.child(self.render_advanced_section(window, cx));
 
         // 4. Collapsible Extra CLI Arguments Card
+        container = container.child(self.render_collapsible_launcher_settings(cx));
         container = container.child(self.render_extra_args_section(cx));
 
         container
+    }
+
+    pub(crate) fn is_quick(&self, spec: &ParamSpec) -> bool {
+        QUICK_PARAM_FLAGS
+            .iter()
+            .any(|f| spec.flags.iter().any(|s| s == f))
+            || (spec.canonical_flag == "--mmproj"
+                && (!self.get_param_text("--mmproj").is_empty()
+                    || !self.editor.sibling_mmproj.is_empty()))
     }
 
     fn collect_quick_specs(&self) -> Vec<ParamSpec> {
@@ -172,7 +185,7 @@ impl LlamaBayApp {
         let mut idx = 0;
         while idx < specs.len() {
             let first = &specs[idx];
-            if first.full_width {
+            if first.full_width || window.viewport_size().width < px(760.) {
                 let row = self.render_param_row(first, window, cx);
                 parent = parent.child(row);
                 idx += 1;
@@ -240,6 +253,8 @@ impl LlamaBayApp {
         );
 
         let mut section = v_flex()
+            .id("advanced")
+            .anchor_scroll(Some(self.search_anchor.clone()))
             .w_full()
             .rounded_lg()
             .border_1()
@@ -344,12 +359,12 @@ impl LlamaBayApp {
                             .icon(IconName::RotateCcw)
                             .label(i18n::tr("header.reset_all"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.reset_all(window, cx);
+                                this.confirm_reset(window, cx);
                             })),
                     ),
             );
 
-        let active_groups: Vec<GroupId> = self
+        let mut active_groups: Vec<GroupId> = self
             .editor
             .catalog
             .active_groups()
@@ -363,13 +378,35 @@ impl LlamaBayApp {
             })
             .collect();
 
-        if !active_groups.is_empty() {
+        let exact_flag = self
+            .editor
+            .catalog
+            .resolve_flag(&query_lower)
+            .map(str::to_owned);
+        let exact = exact_flag.as_deref();
+        active_groups.sort_by_key(|g| {
+            !exact.is_some_and(|flag| self.editor.catalog.get(flag).is_some_and(|s| s.group == *g))
+        });
+        if active_groups.is_empty() {
+            body = body.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(i18n::tr("release.no_matches"))
+                    .child(
+                        Button::new("clear-filters")
+                            .small()
+                            .label(i18n::tr("release.clear"))
+                            .on_click(cx.listener(|this, _, w, cx| this.clear_filters(w, cx))),
+                    ),
+            );
+        } else {
             let groups_for_toggle = active_groups.clone();
             let mut accordion = Accordion::new("param-accordion").multiple(true);
 
             for &group in &active_groups {
                 let is_open = self.view.expanded_groups.contains(&group);
-                let specs: Vec<_> = self
+                let mut specs: Vec<_> = self
                     .editor
                     .catalog
                     .params_in_group(group)
@@ -394,14 +431,64 @@ impl LlamaBayApp {
                 }
 
                 if is_open {
-                    group_body = self.append_spec_grid(group_body, &specs, window, cx);
+                    specs.sort_by_key(|s| Some(s.canonical_flag.as_str()) != exact);
+                    let mut editable = Vec::new();
+                    for spec in specs {
+                        if self.is_quick(&spec) {
+                            let flag = spec.canonical_flag.clone();
+                            group_body = group_body.child(
+                                Button::new(gpui_kit::SharedString::from(format!("locate-{flag}")))
+                                    .small()
+                                    .ghost()
+                                    .label(format!(
+                                        "{} · {}  ↑ {}",
+                                        spec.title(),
+                                        flag,
+                                        i18n::tr("browser.quick_settings")
+                                    ))
+                                    .on_click(
+                                        cx.listener(move |this, _, w, cx| {
+                                            this.locate(&flag, w, cx)
+                                        }),
+                                    ),
+                            );
+                        } else if !spec.is_applicable(self.active_values(), &self.editor.catalog) {
+                            let deps = spec
+                                .depends_on
+                                .iter()
+                                .map(|d| d.flag)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            group_body = group_body.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} · {} {deps}",
+                                        spec.canonical_flag,
+                                        i18n::tr("release.requires")
+                                    )),
+                            );
+                        } else {
+                            editable.push(spec);
+                        }
+                    }
+                    group_body = self.append_spec_grid(group_body, &editable, window, cx);
                     group_body = group_body.child(
                         h_flex().justify_end().pt_1().child(
                             Button::new(("reset-group", group as usize))
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::RotateCcw)
-                                .label(i18n::tr("browser.reset_group"))
+                                .label(i18n::tr(
+                                    if query_lower.is_empty()
+                                        && self.view.filter_mode == ParamFilter::All
+                                    {
+                                        "browser.reset_group"
+                                    } else {
+                                        "release.reset_results"
+                                    },
+                                ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.reset_group(group, window, cx);
                                 })),
@@ -461,7 +548,7 @@ impl LlamaBayApp {
 
     fn render_extra_args_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_extra = !self.editor.app_state.launcher.extra_args.trim().is_empty();
-        let expanded = self.view.extra_args_expanded || has_extra;
+        let expanded = self.view.extra_args_expanded;
         let chevron = if expanded {
             IconName::ChevronDown
         } else {
@@ -469,6 +556,10 @@ impl LlamaBayApp {
         };
 
         let mut card = v_flex()
+            .id("extra-card")
+            .anchor_scroll(
+                (self.view.target == "launcher.extra_args").then(|| self.target_anchor.clone()),
+            )
             .w_full()
             .rounded_lg()
             .border_1()
@@ -486,7 +577,13 @@ impl LlamaBayApp {
                             .ghost()
                             .small()
                             .icon(chevron)
-                            .label(i18n::tr("browser.extra_args"))
+                            .label(i18n::tr(
+                                if !expanded && has_extra && self.editor.draft_plan.has_secrets {
+                                    "release.show_extra"
+                                } else {
+                                    "browser.extra_args"
+                                },
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.view.extra_args_expanded = !this.view.extra_args_expanded;
                                 cx.notify();
@@ -512,7 +609,7 @@ impl LlamaBayApp {
                     .pt_1()
                     .border_t_1()
                     .border_color(cx.theme().border.opacity(0.6))
-                    .child(Input::new(&self.extra_args_input)),
+                    .child(Input::new(&self.extra_args_input).mask_toggle()),
             );
         }
 

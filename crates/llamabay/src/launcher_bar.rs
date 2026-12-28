@@ -2,14 +2,16 @@
 //! Onboarding Card when no `llama.cpp` server binary is detected, and compact collapsible
 //! Launcher Settings bar.
 
+use gpui_kit::InteractiveElement as _;
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{Context, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 use llamabay_core::i18n;
-use llamabay_core::state::AppState;
 
 use crate::app::LlamaBayApp;
 use crate::theme::card_bg;
@@ -20,7 +22,7 @@ impl LlamaBayApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        if !self.view.is_probing_binary && self.editor.binary_info.is_none() {
+        if self.editor.catalog.params.is_empty() {
             return v_flex()
                 .w_full()
                 .child(self.render_onboarding_card(cx))
@@ -31,7 +33,6 @@ impl LlamaBayApp {
             .w_full()
             .gap_3()
             .child(self.render_model_card(cx))
-            .child(self.render_collapsible_launcher_settings(cx))
             .into_any_element()
     }
 
@@ -52,8 +53,6 @@ impl LlamaBayApp {
     }
 
     fn render_onboarding_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode_label = self.mode_label();
-
         let mut card = v_flex()
             .w_full()
             .p_5()
@@ -127,16 +126,7 @@ impl LlamaBayApp {
                                 this.start_binary_probe(None, true, window, cx);
                             })),
                     )
-                    .child(
-                        Button::new("btn-onboard-mode")
-                            .ghost()
-                            .small()
-                            .label(mode_label)
-                            .tooltip(i18n::tr("launcher.mode"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cycle_subcommand_mode(window, cx);
-                            })),
-                    ),
+                    .child(self.mode_dropdown(cx)),
             );
 
         if let Some(err) = &self.editor.probe_error {
@@ -148,7 +138,23 @@ impl LlamaBayApp {
             );
         }
 
-        card
+        card.child(self.probe_actions(cx))
+            .child(
+                Button::new("install")
+                    .small()
+                    .label(i18n::tr("release.install"))
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        a.open_url(
+                            "https://github.com/ggml-org/llama.cpp/releases".into(),
+                            w,
+                            cx,
+                        )
+                    })),
+            )
+            .id("onboarding")
+            .anchor_scroll(
+                (self.view.target == "launcher.executable").then(|| self.target_anchor.clone()),
+            )
     }
 
     fn render_model_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -212,10 +218,6 @@ impl LlamaBayApp {
                                     cx,
                                     |app, path, window, cx| {
                                         let p = path.display().to_string();
-                                        AppState::record_recent(
-                                            &mut app.editor.app_state.recent_models,
-                                            &p,
-                                        );
                                         app.syncing_inputs = true;
                                         app.model_input.update(cx, |s, cx| {
                                             s.set_value(p.clone(), window, cx);
@@ -242,25 +244,35 @@ impl LlamaBayApp {
                     .unwrap_or(path_str)
                     .to_string();
                 let target_path = path_str.clone();
-                recent_row = recent_row.child(
-                    Button::new(("recent-model", idx))
-                        .ghost()
-                        .xsmall()
-                        .label(fname)
-                        .tooltip(path_str.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            AppState::record_recent(
-                                &mut this.editor.app_state.recent_models,
-                                &target_path,
-                            );
-                            this.syncing_inputs = true;
-                            this.model_input.update(cx, |s, cx| {
-                                s.set_value(target_path.clone(), window, cx);
-                            });
-                            this.syncing_inputs = false;
-                            this.set_model_path(target_path.clone(), window, cx);
-                        })),
-                );
+                let remove = target_path.clone();
+                recent_row = recent_row
+                    .child(
+                        Button::new(("recent-model", idx))
+                            .ghost()
+                            .xsmall()
+                            .label(fname)
+                            .tooltip(path_str.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.syncing_inputs = true;
+                                this.model_input.update(cx, |s, cx| {
+                                    s.set_value(target_path.clone(), window, cx);
+                                });
+                                this.syncing_inputs = false;
+                                this.set_model_path(target_path.clone(), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(("remove-model", idx))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip(i18n::tr("release.remove"))
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.editor.app_state.recent_models.retain(|p| p != &remove);
+                                a.schedule_save(w, cx);
+                                cx.notify();
+                            })),
+                    );
             }
             card = card.child(recent_row);
         }
@@ -349,32 +361,64 @@ impl LlamaBayApp {
             );
         }
 
-        card
+        let report = &self.editor.draft_plan.validation;
+        for issue in report
+            .errors
+            .iter()
+            .filter(|_| show_model_error || !model_empty)
+            .chain(&report.warnings)
+            .filter(|i| i.focus_key.as_deref() == Some("--model"))
+        {
+            card = card.child(
+                div()
+                    .text_sm()
+                    .text_color(if model_has_error {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().warning
+                    })
+                    .child(issue.message.clone()),
+            );
+        }
+        card.id("model-card")
+            .anchor_scroll((self.view.target == "--model").then(|| self.target_anchor.clone()))
+            .on_drop(cx.listener(|app, paths: &gpui_kit::ExternalPaths, w, cx| {
+                if let Some(p) = paths.0.iter().find(|p| {
+                    p.extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+                }) {
+                    let text = p.display().to_string();
+                    app.model_input
+                        .update(cx, |s, cx| s.set_value(text.clone(), w, cx));
+                    app.set_model_path(text, w, cx);
+                }
+            }))
     }
 
-    fn render_collapsible_launcher_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let expanded = self.view.launcher_settings_expanded || self.editor.probe_error.is_some();
+    pub(crate) fn render_collapsible_launcher_settings(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let expanded = self.view.launcher_settings_expanded
+            || self.editor.probe_error.is_some()
+            || self.view.is_probing_binary;
         let chevron = if expanded {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         };
 
-        let summary_text = if self.view.is_probing_binary {
-            i18n::tr("header.probing")
-        } else if let Some(bin) = &self.editor.binary_info {
-            if bin.version_short.is_empty() {
-                bin.mode.display_badge()
-            } else {
-                format!("{} · {}", bin.mode.display_badge(), bin.version_short)
-            }
-        } else {
-            i18n::tr("header.no_binary")
-        };
-
         let workdir_set = !self.editor.app_state.launcher.working_dir.trim().is_empty();
 
         let mut container = v_flex()
+            .id("settings-card")
+            .anchor_scroll(
+                matches!(
+                    self.view.target.as_str(),
+                    "launcher.executable" | "launcher.working_dir"
+                )
+                .then(|| self.target_anchor.clone()),
+            )
             .w_full()
             .rounded_lg()
             .border_1()
@@ -400,29 +444,17 @@ impl LlamaBayApp {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(summary_text),
-                            )
-                            .child(if workdir_set {
-                                Tag::secondary()
-                                    .rounded_full()
-                                    .child(self.editor.app_state.launcher.working_dir.clone())
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            }),
-                    ),
+                    .child(h_flex().gap_1p5().items_center().child(if workdir_set {
+                        Tag::secondary()
+                            .rounded_full()
+                            .child(self.editor.app_state.launcher.working_dir.clone())
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })),
             );
 
         if expanded {
-            let mode_label = self.mode_label();
             let mut body = v_flex()
                 .w_full()
                 .px_3p5()
@@ -478,15 +510,7 @@ impl LlamaBayApp {
                                                     );
                                                 })),
                                         )
-                                        .child(
-                                            Button::new("btn-mode-cycle")
-                                                .small()
-                                                .label(mode_label)
-                                                .tooltip(i18n::tr("launcher.mode"))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.cycle_subcommand_mode(window, cx);
-                                                })),
-                                        )
+                                        .child(self.mode_dropdown(cx))
                                         .child(
                                             Button::new("btn-reprobe")
                                                 .small()
@@ -555,27 +579,75 @@ impl LlamaBayApp {
                 );
             }
 
-            container = container.child(body);
+            container = container.child(body.child(self.probe_actions(cx)));
         }
 
         container
     }
 
-    fn cycle_subcommand_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = match self
-            .editor
-            .app_state
-            .launcher
-            .subcommand_override
-            .as_deref()
-        {
-            None => Some("serve".to_string()),
-            Some("serve") => Some("server".to_string()),
-            Some("server") => Some("none".to_string()),
-            _ => None,
-        };
-        self.editor.app_state.launcher.subcommand_override = next;
-        self.editor.binary_info = None;
-        self.reprobe_binary(window, cx);
+    fn mode_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.entity().downgrade();
+        let mode = self.editor.app_state.launcher.subcommand_override.clone();
+        Button::new("mode-menu")
+            .small()
+            .label(format!(
+                "{} · {}",
+                i18n::tr("launcher.mode"),
+                self.mode_label()
+            ))
+            .icon(IconName::ChevronDown)
+            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |mut menu, _, _| {
+                for (sub, key) in [
+                    (None, "launcher.mode_auto"),
+                    (Some("serve"), "launcher.mode_serve"),
+                    (Some("server"), "launcher.mode_server"),
+                    (Some("none"), "launcher.mode_standalone"),
+                ] {
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(i18n::tr(key))
+                            .checked(mode.as_deref() == sub)
+                            .on_click(move |_, w, cx| {
+                                if let Some(app) = weak.upgrade() {
+                                    app.update(cx, |a, cx| {
+                                        a.editor.app_state.launcher.subcommand_override =
+                                            sub.map(String::from);
+                                        a.editor.binary_info = None;
+                                        a.reprobe_binary(w, cx);
+                                    });
+                                }
+                            }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn probe_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut row = h_flex().gap_2();
+        if self.view.is_probing_binary {
+            row = row.child(i18n::tr("header.probing")).child(
+                Button::new("cancel-probe")
+                    .small()
+                    .label(i18n::tr("dialog.cancel"))
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.editor.cancel_active_probe();
+                        a.editor.probe_gen += 1;
+                        a.view.is_probing_binary = false;
+                        cx.notify();
+                    })),
+            );
+        } else if self.editor.probe_error.is_some() {
+            row = row.child(
+                Button::new("restore-auto")
+                    .small()
+                    .label(i18n::tr("release.restore"))
+                    .on_click(cx.listener(|a, _, w, cx| {
+                        a.editor.app_state.launcher.subcommand_override = None;
+                        a.start_binary_probe(None, true, w, cx);
+                    })),
+            );
+        }
+        row
     }
 }

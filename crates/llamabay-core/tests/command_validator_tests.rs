@@ -62,6 +62,11 @@ fn builds_argv_and_shell_previews() {
     let ep = extract_endpoint_urls(&values, &catalog);
     assert_eq!(ep.health_url, "http://127.0.0.1:9931/health");
     assert_eq!(ep.openai_base_url, "http://127.0.0.1:9931/v1");
+
+    values.insert("--api-prefix".into(), ParamValue::Text("/local/".into()));
+    let ep = extract_endpoint_urls(&values, &catalog);
+    assert_eq!(ep.web_url, "http://127.0.0.1:9931/local/");
+    assert_eq!(ep.health_url, "http://127.0.0.1:9931/local/health");
 }
 
 #[test]
@@ -82,6 +87,7 @@ fn validates_port_conflict_json_draft_and_security_warnings() {
         "--model".into(),
         ParamValue::Text(fake_model.display().to_string()),
     );
+    values.insert("--ctx-size".into(), ParamValue::Text("8192".into()));
     values.insert("--host".into(), ParamValue::Text("0.0.0.0".into()));
     values.insert("--port".into(), ParamValue::Text(occupied_port.to_string()));
     values.insert(

@@ -1,5 +1,6 @@
 //! Typed parameter row renderer mapping each `ParamSpec` to crisp `gpui-kit` controls.
 
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -8,7 +9,8 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
+    Window, div, px,
 };
 use llamabay_core::catalog::{ParamSpec, ParamValue};
 use llamabay_core::i18n;
@@ -67,7 +69,7 @@ impl LlamaBayApp {
             left_labels = left_labels
                 .child(
                     div()
-                        .text_xs()
+                        .text_sm()
                         .font_medium()
                         .text_color(title_color)
                         .child(title),
@@ -75,7 +77,7 @@ impl LlamaBayApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(cx.theme().muted_foreground.opacity(0.8))
                         .child(flag.clone()),
                 );
         } else {
@@ -213,6 +215,11 @@ impl LlamaBayApp {
                         .as_deref()
                         .map(|d| format!("{} ({d})", i18n::tr("browser.tristate_default")))
                         .unwrap_or_else(|| i18n::tr("browser.tristate_default"));
+                    let def_lbl = if flag == "--flash-attn" {
+                        i18n::tr("browser.tristate_default")
+                    } else {
+                        def_lbl
+                    };
                     row = row.child(tri_btn(
                         format!("enum-def-{flag}"),
                         def_lbl,
@@ -228,7 +235,7 @@ impl LlamaBayApp {
                     let c_val = choice.clone();
                     row = row.child(tri_btn(
                         format!("enum-opt-{flag}-{i}"),
-                        choice.clone(),
+                        choice_label(&flag, choice),
                         is_sel,
                         cx.listener(move |this, _, window, cx| {
                             this.set_param_value(
@@ -249,6 +256,9 @@ impl LlamaBayApp {
                 if !spec.choices.is_empty() {
                     let mut chips = h_flex().gap_1().flex_wrap();
                     for (i, choice) in spec.choices.iter().take(6).enumerate() {
+                        if flag == "--n-gpu-layers" && choice == "99" {
+                            continue;
+                        }
                         let f_c = flag.clone();
                         let c_val = choice.clone();
                         let inp_ref = input_state.clone();
@@ -256,7 +266,7 @@ impl LlamaBayApp {
                             current_val.as_ref().and_then(|v| v.as_str()) == Some(choice.as_str());
                         chips = chips.child(tri_btn(
                             format!("combo-chip-{flag}-{i}"),
-                            choice.clone(),
+                            choice_label(&flag, choice),
                             is_sel,
                             cx.listener(move |this, _, window, cx| {
                                 this.syncing_inputs = true;
@@ -431,14 +441,23 @@ impl LlamaBayApp {
             }
         };
 
+        let highlight = self.view.target == flag;
         let mut row_card = v_flex()
+            .id(SharedString::from(format!("param-{flag}")))
+            .anchor_scroll(highlight.then(|| self.target_anchor.clone()))
             .w_full()
             .gap_1()
             .p_2()
             .rounded_md()
-            .border_1()
+            .border(if self.is_quick(spec) && !show_error && !highlight {
+                px(0.)
+            } else {
+                px(1.)
+            })
             .border_color(if show_error {
                 cx.theme().danger
+            } else if highlight {
+                cx.theme().primary
             } else if modified {
                 cx.theme().primary.opacity(0.35)
             } else {
@@ -457,7 +476,41 @@ impl LlamaBayApp {
             );
         }
 
-        row_card.child(control)
+        row_card = row_card.child(control);
+        let validation = &self.editor.draft_plan.validation;
+        if let Some(err) = validation
+            .errors
+            .iter()
+            .find(|err| err.focus_key.as_deref() == Some(&flag))
+        {
+            row_card = row_card.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(err.message.clone()),
+            );
+        }
+        if flag == "--host"
+            && let Some(warning) = validation
+                .warnings
+                .iter()
+                .find(|w| w.focus_key.as_deref() == Some("--api-key"))
+        {
+            row_card = row_card
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .child(warning.message.clone()),
+                )
+                .child(
+                    Button::new("set-api-key")
+                        .small()
+                        .label(i18n::tr("release.set_key"))
+                        .on_click(cx.listener(|a, _, w, cx| a.locate("--api-key", w, cx))),
+                );
+        }
+        row_card
     }
 }
 
@@ -472,4 +525,17 @@ fn tri_btn(
         .label(label)
         .on_click(on_click);
     if active { b.primary() } else { b.ghost() }
+}
+
+fn choice_label(flag: &str, value: &str) -> String {
+    i18n::tr(match (flag, value) {
+        ("--flash-attn", "on") => "browser.tristate_enable",
+        ("--flash-attn", "off") => "browser.tristate_disable",
+        ("--flash-attn" | "--n-gpu-layers", "auto") => "release.auto",
+        ("--n-gpu-layers", "all") => "release.all",
+        ("--n-gpu-layers", "0") => "release.cpu",
+        ("--host", "0.0.0.0") => "release.ipv4",
+        ("--host", "::") => "release.ipv6",
+        _ => return value.to_string(),
+    })
 }

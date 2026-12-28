@@ -10,6 +10,12 @@
 
 应用以单个原生可执行文件分发，无需 Python、Node.js、Electron 或 WebView。LlamaBay 不捆绑 `llama.cpp`，也不重复造聊天界面，而是专注于把「配置参数 → 启动前校验 → 进程启停与探活 → 实时日志 → 接入客户端」做到直观、可靠。
 
+![本地运行 Qwen3 Embedding，显示 GGUF 元数据和实时日志](docs/screenshots/running.png)
+
+| 深色模式下搜索参数 | API 地址与脱敏命令 |
+| --- | --- |
+| ![按缓存类型筛选](docs/screenshots/search.png) | ![测试需要认证的接口](docs/screenshots/api.png) |
+
 ---
 
 ## 下载最新版本
@@ -23,17 +29,44 @@
 | Linux x64 | `llamabay-<version>-x86_64-unknown-linux-gnu.tar.gz` | `llamabay`、`llamabay.desktop`、许可证与说明文档 |
 | 校验和 | `SHA256SUMS.txt` | 全部发布包的 SHA-256 校验值 |
 
-> **签名与公证说明（v0.1.0）：** 首个公开版本**暂未进行代码签名与公证**。
-> - **macOS：** 解压 `LlamaBay.app` 后，如遇 Gatekeeper 拦截，可在终端执行 `xattr -dr com.apple.quarantine LlamaBay.app`（或右键点击 →「打开」）。
-> - **Windows：** 如遇 SmartScreen 未知发布者提示，核对 `SHA256SUMS.txt` 无误后点击「更多信息 → 仍要运行」。
+v0.1.0 发布包未签名，也未通过 macOS 公证。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
+
+| 平台 | 校验单个压缩包 |
+| --- | --- |
+| Linux | `sha256sum llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS | `shasum -a 256 llamabay-v0.1.0-aarch64-apple-darwin.tar.gz` |
+| PowerShell | `Get-FileHash .\llamabay-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+
+解压后，在 Windows 上运行 `llamabay.exe`，在 macOS 上将 `LlamaBay.app` 移到「应用程序」。Linux 下可直接运行 `./llamabay`，也可以在解压目录中执行以下命令安装程序、桌面入口和图标。请确保桌面会话的 `PATH` 包含 `$HOME/.local/bin`。
+
+```bash
+install -Dm755 llamabay "$HOME/.local/bin/llamabay"
+install -Dm644 llamabay.desktop "$HOME/.local/share/applications/llamabay.desktop"
+install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llamabay.svg"
+```
 
 ---
 
-## 三步快速启动
+## 快速启动
 
-1. **准备 `llama.cpp`：** 确保本地已安装 `llama`（统一入口）或 `llama-server`（在 `PATH` 中，或记住其路径）。
-2. **打开 LlamaBay 并选择模型：** LlamaBay 会自动探测本地可执行文件并解析 `--help` 构建界面。选择本地 `.gguf` 模型（如同目录存在 `*mmproj*.gguf` 视觉投影文件，会提示一键关联），按需微调上下文长度、GPU 层数或端口等常用配置。
-3. **启动并接入：** 点击**启动**（或按 `F5`）。等待 `/health` 就绪后，可直接**打开 WebUI**，或在底部面板复制 OpenAI (`/v1`)、Anthropic Messages 地址与 `curl` 测试命令。
+1. 从 [llama.cpp 发布页](https://github.com/ggml-org/llama.cpp/releases) 下载适配操作系统和 CPU 架构的安装包。不确定时先用 CPU 版本，使用 GPU 时请选择匹配显卡和驱动的版本。完整解压以保留动态库。
+2. 打开 LlamaBay。统一入口 `llama` 需要服务子命令，独立程序 `llama-server` 可直接启动。建议保留自动模式。若桌面会话与终端的 `PATH` 不同，请浏览或粘贴程序绝对路径，再重新探测。Linux 文件选择器需要可用的桌面 Portal 及其后端。
+3. 拖入本地 GGUF 文件，或在「高级参数」配置远程来源。视觉模型如需投影文件，请关联匹配的 `mmproj`。默认监听 `127.0.0.1:9931`。开放给其他设备前，请先设置 API Key。
+4. 点击「启动服务」（`F5`）。状态变绿后，可打开 WebUI，或从「校验与 API」面板复制地址与测试命令。启用认证时，先在终端设置 `LLAMA_API_KEY` 环境变量。命令预览显示下次启动配置，运行中的地址、别名及认证配置保持不变。
+5. 按 `Shift+F5` 停止服务。关闭应用也会停止受管进程。若统一入口列出 `serve-child` 且帮助信息通过校验，自动模式会优先使用它。手动选择 `serve` 或 `server` 时，[共享后台路由服务](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#service-mode-run-as-daemon) 可能继续运行。LlamaBay 不会主动终止独立运行的服务。
+
+### 预设与常见问题
+
+通过「更多 → 保存预设」导出 JSON。用「更多 → 加载预设」或 `llamabay --preset "my model.json"` 加载。确认切换前请核对陌生程序的路径。加载后需重新填写密钥。相对模型路径以启动器工作目录为基准。
+
+| 现象 | 排查建议 |
+| --- | --- |
+| 端口被占用 | 在 1–65535 中选择空闲端口，检查是否已有服务或共享路由占用端口。 |
+| 模型加载失败 | 查看实时日志末尾的错误，检查 GGUF 是否完整、路径和投影文件是否正确、服务版本是否支持该模型。 |
+| 显存不足 | 减少 GPU 卸载层数、上下文长度或并发请求数，尝试更小的量化模型。 |
+| 健康检查异常 | HTTP 503 表示仍在加载。401/403 时检查前缀和密钥。重试使用运行中的配置，修改后需重启。探活仅向回环地址发送密钥。 |
+| 服务已就绪，但 WebUI 返回 401 | LlamaBay 打开网址时不会附带密钥。设置 API 前缀后，部分版本也会要求 WebUI 页面通过认证。请使用支持认证的 API 客户端，或配置浏览器仅向该服务器发送 Bearer 令牌。请勿将密钥写入网址。 |
+| 日志为空 | 清除过滤条件并查看匹配行数。 |
 
 ---
 
@@ -45,10 +78,7 @@
 | macOS 13+ (Apple Silicon) | 提供预编译 `.app` & 源码构建 | 原生 Metal / CoreText 渲染；Intel Mac 可通过源码编译使用 |
 | Linux (x64) | 提供预编译包 & 源码构建 | 支持 Wayland / X11 + Vulkan（或 Mesa）；依赖常见桌面图形系统库（`libxcb`、`libxkbcommon`、`libvulkan`、`libfontconfig`） |
 
-**已验证兼容的 `llama.cpp` 形态：**
-- 统一入口 `llama serve`（已基于 `b13499` 完整验证）
-- 独立可执行文件 `llama-server`（兼容 `--mmap`、`--mlock`、`--model-draft` 等旧参数）
-- 遵循标准 `--help` 文本格式的衍生分支（如 `ik_llama.cpp`）
+Linux x64 上使用 `llama` b13499 和 Qwen3 Embedding 0.6B Q8_0 GGUF 验证了 CPU 加载、`/local` 前缀下的认证探活、嵌入推理与重启。旧版独立服务器和 `ik_llama.cpp` 仅覆盖帮助文本解析测试。尚未实机验证 Windows 和 macOS GUI、GPU 推理及聊天推理。
 
 ---
 
@@ -60,9 +90,9 @@
 - **轻量 GGUF 文件头解析与 `mmproj` 匹配**
   - 异步读取 GGUF v2/v3 元数据（跳过大词表数组），展示模型架构、量化格式、层数、上下文长度、MoE 专家数与体积。
   - 优先按文件名筛选同目录 `*mmproj*.gguf` 视觉投影，必要时在后台轻量校验文件头。
-- **全异步无卡顿架构与不可变启动快照 (`LaunchPlan`)**
+- **后台探测、校验与异步进程管理 (`LaunchPlan`)**
   - 二进制探测（10 秒超时且可取消）、设备查询（`--list-devices`）、GGUF 解析、路径/端口防抖校验、自动保存及服务停止均在后台执行，不阻塞界面交互。
-  - 每次启动生成不可变 `LaunchPlan`，确保命令预览、启动前校验、实际执行参数与运行中的 API 地址严格一致；运行期间修改配置不会干扰当前运行地址。
+  - 每次启动生成不可变 `LaunchPlan`，用于启动前校验、进程创建和探活。运行时修改配置只影响下次启动。
 - **跨平台进程托管与虚拟化实时日志**
   - 统一进程状态机（`未启动 → 启动中 → 加载模型 → 运行中 / 健康检查超时 → 停止中`），实时流式展示去 ANSI 日志，支持 5,000 行虚拟滚动回看与关键字过滤。
   - 退出时通过 Windows Job Object 或 Unix 进程组（`setsid` + `killpg`，Linux 辅以 `PR_SET_PDEATHSIG`）清理子进程。
@@ -158,7 +188,7 @@ cargo build --release -p llamabay
 
 - 原生 Router Mode（`--models-preset models.ini`）保留注释的双向可视化编辑器
 - 交互式多 GPU 设备选择与 `--tensor-split` 比例辅助
-- 可选最小化到系统托盘后台驻留与自定义应用图标
+- 可选最小化到系统托盘后台驻留
 
 ---
 

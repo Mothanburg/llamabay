@@ -197,3 +197,80 @@ fn log_ring_buffer_bounds_memory_under_high_frequency_burst() {
     assert_eq!(snap.first().map(String::as_str), Some("line-1500"));
     assert_eq!(snap.last().map(String::as_str), Some("line-6499"));
 }
+
+#[test]
+fn authenticated_health_retries_use_snapshot_and_refuse_redirects() {
+    use llamabay_core::{catalog::Catalog, plan::LaunchPlan, validator::ValidateOptions};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let target = sink.local_addr().unwrap();
+    let worker = std::thread::spawn(move || {
+        for response in [
+            "401 Unauthorized".to_string(),
+            format!("302 Found\r\nLocation: http://{target}/other"),
+            "200 OK".to_string(),
+        ] {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                let mut b = [0];
+                conn.read_exact(&mut b).unwrap();
+                request.push(b[0]);
+            }
+            let request = String::from_utf8(request).unwrap().to_lowercase();
+            assert!(request.starts_with("get /local/health "));
+            assert!(request.contains("authorization: bearer test-key"));
+            write!(
+                conn,
+                "HTTP/1.1 {response}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            )
+            .unwrap();
+        }
+    });
+    let catalog = Catalog::from_help(include_str!("fixtures/llama_server_help_b13499.txt"));
+    let plan = LaunchPlan::build(
+        None,
+        "llama",
+        None,
+        "",
+        &catalog,
+        &catalog.default_values(),
+        &format!("--api-prefix /local --port {port} --api-key test-key"),
+        ValidateOptions {
+            check_port: false,
+            check_paths: false,
+        },
+    );
+    let mut req = plan.to_launch_request();
+    req.argv = dummy_sleep_argv();
+    let (mut runner, result) = LlamaServerRunner::new()
+        .start_background(req)
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap();
+    result.unwrap();
+    for attempt in 0..3 {
+        if attempt > 0 {
+            assert!(runner.retry_health_check());
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !runner.state().can_open_webui() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if attempt < 2 {
+            assert!(
+                matches!(runner.state(), ServerState::Unhealthy(_)),
+                "{:?}",
+                runner.state()
+            );
+        } else {
+            assert_eq!(runner.state(), ServerState::Ready);
+        }
+    }
+    worker.join().unwrap();
+    assert!(sink.accept().is_err());
+    assert!(!runner.logs_snapshot().join("").contains("test-key"));
+    runner.stop();
+}

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use crate::binary::{BinaryInfo, BinaryMode};
 use crate::catalog::{Catalog, ParamValues};
 use crate::command::{
-    EndpointInfo, build_argv, extract_endpoint_urls_with_extra, format_command_bash,
+    EndpointInfo, build_argv, endpoint_from_effective, format_command_bash,
     format_command_powershell,
 };
 use crate::runner::LaunchRequest;
@@ -33,6 +33,7 @@ pub struct LaunchPlan {
     pub endpoint: EndpointInfo,
     pub validation: ValidationReport,
     pub has_secrets: bool,
+    health_key: Option<String>,
 }
 
 impl LaunchPlan {
@@ -70,7 +71,40 @@ impl LaunchPlan {
             }
         });
 
-        let endpoint = extract_endpoint_urls_with_extra(values, catalog, extra_args);
+        let (effective, _) = crate::command::effective_values(catalog, values, extra_args);
+        let endpoint = endpoint_from_effective(&effective, catalog);
+        let health_key = effective
+            .get("--api-key")
+            .and_then(|v| v.as_str())
+            .and_then(|s| s.split(',').map(str::trim).find(|s| !s.is_empty()))
+            .map(String::from)
+            .or_else(|| {
+                if !validate_opts.check_paths
+                    || !endpoint
+                        .host
+                        .trim_matches(['[', ']'])
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+                {
+                    return None;
+                }
+                let file = effective.get("--api-key-file")?.as_str()?;
+                let path = crate::validator::resolve_relative(file, &working_dir);
+                if !path.is_file() {
+                    return None;
+                }
+                use std::io::Read;
+                let mut keys = String::new();
+                std::fs::File::open(path)
+                    .ok()?
+                    .take(65536)
+                    .read_to_string(&mut keys)
+                    .ok()?;
+                keys.lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty() && !line.starts_with('#'))
+                    .map(String::from)
+            });
         let validation = validate_launch(
             executable_input,
             working_dir_input,
@@ -130,6 +164,7 @@ impl LaunchPlan {
             command_powershell_full,
             endpoint,
             validation,
+            health_key,
             has_secrets,
         }
     }
@@ -146,6 +181,7 @@ impl LaunchPlan {
         if !self.working_dir.as_os_str().is_empty() {
             req.working_dir = Some(self.working_dir.clone());
         }
+        req.health_key = self.health_key.clone();
         req.health_url = Some(self.endpoint.health_url.clone());
         req.web_url = Some(self.endpoint.web_url.clone());
         req

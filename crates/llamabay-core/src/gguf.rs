@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -67,13 +67,15 @@ enum MetadataValue {
 pub fn read_gguf_summary(path: &Path) -> io::Result<GgufSummary> {
     let file = File::open(path)?;
     let file_size_bytes = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::new(file.take(64 * 1024 * 1024));
 
     let mut magic = [0u8; 4];
-    reader.read_exact(&mut magic)?;
+    if file_size_bytes >= 4 {
+        reader.read_exact(&mut magic)?;
+    }
     if &magic != b"GGUF" {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidInput,
             "not a GGUF file (bad magic)",
         ));
     }
@@ -106,7 +108,7 @@ pub fn read_gguf_summary(path: &Path) -> io::Result<GgufSummary> {
                 interesting.insert(key, val);
             }
         } else {
-            skip_value(&mut reader, value_type)?;
+            skip_value(&mut reader, value_type, 0)?;
         }
     }
 
@@ -240,7 +242,7 @@ pub fn find_sibling_mmproj(model_path: &Path) -> Vec<PathBuf> {
 
     let mut scored: Vec<(usize, PathBuf)> = Vec::new();
 
-    for (fname, path) in &name_candidates {
+    for (fname, path) in name_candidates.iter().take(32) {
         let header_matches = read_gguf_summary(path).is_ok_and(|s| s.is_mmproj);
         let strict_mmproj = fname.contains("mmproj");
         if !strict_mmproj && !header_matches {
@@ -283,7 +285,7 @@ fn is_interesting_key(key: &str) -> bool {
         || key.ends_with(".expert_count")
 }
 
-fn read_interesting_value<R: Read + Seek>(
+fn read_interesting_value<R: Read>(
     reader: &mut R,
     value_type: u32,
 ) -> io::Result<Option<MetadataValue>> {
@@ -314,7 +316,7 @@ fn read_interesting_value<R: Read + Seek>(
             Ok((v >= 0).then_some(MetadataValue::Uint(v as u64)))
         }
         _ => {
-            skip_value(reader, value_type)?;
+            skip_value(reader, value_type, 0)?;
             Ok(None)
         }
     }
@@ -330,28 +332,34 @@ fn scalar_size(value_type: u32) -> Option<u64> {
     }
 }
 
-fn skip_value<R: Read + Seek>(reader: &mut R, value_type: u32) -> io::Result<()> {
+fn skip_value<R: Read>(reader: &mut R, value_type: u32, depth: u8) -> io::Result<()> {
     if let Some(sz) = scalar_size(value_type) {
-        seek_forward(reader, sz)?;
+        skip_bytes(reader, sz)?;
         return Ok(());
     }
     match value_type {
         8 => {
             let len = read_u64(reader)?;
-            seek_forward(reader, len)?;
+            skip_bytes(reader, len)?;
             Ok(())
         }
         9 => {
             let elem_type = read_u32(reader)?;
             let count = read_u64(reader)?;
+            if depth >= 8 || count > 16_000_000 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "GGUF array exceeds inspection limits",
+                ));
+            }
             if let Some(sz) = scalar_size(elem_type) {
                 let total = count
                     .checked_mul(sz)
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "array overflow"))?;
-                seek_forward(reader, total)?;
+                skip_bytes(reader, total)?;
             } else {
                 for _ in 0..count {
-                    skip_value(reader, elem_type)?;
+                    skip_value(reader, elem_type, depth + 1)?;
                 }
             }
             Ok(())
@@ -363,17 +371,20 @@ fn skip_value<R: Read + Seek>(reader: &mut R, value_type: u32) -> io::Result<()>
     }
 }
 
-fn seek_forward<R: Seek>(reader: &mut R, bytes: u64) -> io::Result<()> {
-    let offset = i64::try_from(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "seek offset overflow"))?;
-    reader.seek(SeekFrom::Current(offset))?;
+fn skip_bytes<R: Read>(reader: &mut R, mut bytes: u64) -> io::Result<()> {
+    let mut buf = [0; 4096];
+    while bytes > 0 {
+        let count = bytes.min(buf.len() as u64) as usize;
+        reader.read_exact(&mut buf[..count])?;
+        bytes -= count as u64;
+    }
     Ok(())
 }
 
-fn read_gguf_string<R: Read + Seek>(reader: &mut R, max_len: u64) -> io::Result<String> {
+fn read_gguf_string<R: Read>(reader: &mut R, max_len: u64) -> io::Result<String> {
     let len = read_u64(reader)?;
     if len > max_len {
-        seek_forward(reader, len)?;
+        skip_bytes(reader, len)?;
         return Ok(String::new());
     }
     let mut buf = vec![0u8; len as usize];

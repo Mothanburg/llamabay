@@ -10,11 +10,17 @@ A lightweight, cross-platform desktop GUI launcher for [`llama.cpp`](https://git
 
 Distributed as a single native executable — no Python, Node.js, Electron, or WebView required. LlamaBay does not bundle `llama.cpp` or reinvent a chat UI; it focuses on configuring, validating, starting, monitoring, and stopping your local server cleanly.
 
+![Qwen3 Embedding running locally with GGUF metadata and live logs](docs/screenshots/running.png)
+
+| Search in dark mode | API addresses and redacted command |
+| --- | --- |
+| ![Filter by cache type](docs/screenshots/search.png) | ![Test an authenticated endpoint](docs/screenshots/api.png) |
+
 ---
 
 ## Download
 
-Prebuilt binaries are published on [GitHub Releases](https://github.com/Mothanburg/llamabay/releases):
+Look for prebuilt binaries on [GitHub Releases](https://github.com/Mothanburg/llamabay/releases):
 
 | Platform | Archive | Contents |
 | :--- | :--- | :--- |
@@ -23,17 +29,44 @@ Prebuilt binaries are published on [GitHub Releases](https://github.com/Mothanbu
 | Linux x64 | `llamabay-<version>-x86_64-unknown-linux-gnu.tar.gz` | `llamabay`, `llamabay.desktop`, license & docs |
 | Checksums | `SHA256SUMS.txt` | SHA-256 digests for all release archives |
 
-> **Code Signing Note (v0.1.0):** Initial release builds are **unsigned and not notarized**.
-> - **macOS:** After extracting `LlamaBay.app`, clear the quarantine attribute if Gatekeeper blocks launch: `xattr -dr com.apple.quarantine LlamaBay.app` (or right-click → *Open*).
-> - **Windows:** SmartScreen may warn about an unrecognized publisher; select *More info → Run anyway* after verifying `SHA256SUMS.txt`.
+The v0.1.0 packages are unsigned and have no macOS notarization. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
+
+| Platform | Verify one archive |
+| --- | --- |
+| Linux | `sha256sum llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS | `shasum -a 256 llamabay-v0.1.0-aarch64-apple-darwin.tar.gz` |
+| PowerShell | `Get-FileHash .\llamabay-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+
+Extract the archive. Launch `llamabay.exe` on Windows or move `LlamaBay.app` to Applications on macOS. On Linux, run `./llamabay` or install the binary, menu entry and icon from the extracted folder. Include `$HOME/.local/bin` in the desktop session’s `PATH`.
+
+```bash
+install -Dm755 llamabay "$HOME/.local/bin/llamabay"
+install -Dm644 llamabay.desktop "$HOME/.local/share/applications/llamabay.desktop"
+install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llamabay.svg"
+```
 
 ---
 
 ## Quick Start
 
-1. **Have `llama.cpp` installed:** Make sure `llama` (unified CLI) or `llama-server` is in your `PATH`, or keep its path handy.
-2. **Open LlamaBay & pick a model:** LlamaBay detects your local binary and reads its `--help` output automatically. Choose a local `.gguf` file (if a matching `*mmproj*.gguf` vision projector sits in the same folder, LlamaBay offers one-click pairing) and adjust common settings such as Context Size, GPU Layers, or Port.
-3. **Start the server:** Press **Start** (`F5`). Once `/health` reports ready, click **Open WebUI** or copy the OpenAI (`/v1`) / Anthropic Messages base URLs from the bottom drawer.
+1. Download a [llama.cpp build](https://github.com/ggml-org/llama.cpp/releases) for your OS and CPU architecture. Choose a CPU build if unsure, or a GPU build matching your hardware and drivers. Extract the whole archive to keep the libraries together.
+2. Open LlamaBay. The unified `llama` program needs a server subcommand. Standalone `llama-server` runs directly. Leave **Mode** on **Auto**. If your desktop has a different `PATH` from your shell, browse to the executable or paste its absolute path and re-probe. On Linux the file chooser needs a working desktop portal and backend.
+3. Drop a GGUF onto the model field or configure a remote source under **Advanced Parameters**. Pair the matching `mmproj` if your vision model needs one. The default listener is `127.0.0.1:9931`. Set an API key before opening access beyond this computer.
+4. Press **Start server** (`F5`). When ready, open WebUI or use **Validation & API**. If authentication is enabled, set `LLAMA_API_KEY` in your shell before running the copied curl command. **Command Preview** reflects the next launch. Live addresses, alias and authentication settings stay attached to the running process.
+5. Press `Shift+F5` to stop. Closing the app also stops its managed process. Auto prefers `serve-child` when the unified executable advertises it and its server help passes validation. Explicit `serve` or `server` modes can leave a [shared background router](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#service-mode-run-as-daemon) running. LlamaBay does not terminate independently managed services.
+
+### Presets and troubleshooting
+
+Use **More → Save Preset** to export JSON. Load it via **More → Load Preset** or `llamabay --preset "my model.json"`. Review unfamiliar executable paths before approving a switch. Re-enter secrets after loading. Relative model paths use the launcher working directory.
+
+| Symptom | What to check |
+| --- | --- |
+| Port in use | Choose a free port from 1 to 65535. Check for an existing server or shared router. |
+| Model fails to load | Read the last error in Live Logs. Verify the GGUF download, model path, projector and server version. |
+| Out of memory | Reduce GPU offload layers, context size or concurrent requests. Try a smaller quantization. |
+| Health check fails | HTTP 503 means loading. For 401/403 verify the prefix and API key. Retry checks the running settings. Restart to apply edits. Authenticated probes send keys only to loopback. |
+| WebUI returns 401 even though the server is ready | LlamaBay opens the URL without credentials. With an API prefix, some builds also protect the WebUI page. Use an authenticated API client or a browser configured to send the bearer token only to that server. Keep the key out of the URL. |
+| Logs look empty | Clear the filter and check the matched line count. |
 
 ---
 
@@ -45,10 +78,7 @@ Prebuilt binaries are published on [GitHub Releases](https://github.com/Mothanbu
 | macOS 13+ (Apple Silicon) | Prebuilt `.app` & source | Native Metal / CoreText rendering; macOS Intel supported via source build |
 | Linux (x64) | Prebuilt binary & source | Wayland / X11 + Vulkan (or Mesa); requires standard system libraries (`libxcb`, `libxkbcommon`, `libvulkan`, `libfontconfig`) |
 
-**Tested `llama.cpp` targets:**
-- Unified `llama` CLI (`llama serve`, tested with `b13499`)
-- Standalone `llama-server` (including legacy flags such as `--mmap`, `--mlock`, `--model-draft`)
-- Compatible forks (such as `ik_llama.cpp`) that follow `llama.cpp`'s standard `--help` formatting
+Linux x64 testing used `llama` b13499 with a Qwen3 Embedding 0.6B Q8_0 GGUF on CPU, authenticated health checks under `/local`, embedding inference and restart. Legacy standalone and `ik_llama.cpp` coverage uses help-text fixtures. Native Windows and macOS GUI runs, GPU inference and chat inference remain unverified.
 
 ---
 
@@ -62,7 +92,7 @@ Prebuilt binaries are published on [GitHub Releases](https://github.com/Mothanbu
   - Finds sibling `*mmproj*.gguf` vision projectors by filename first before falling back to lightweight header checks.
 - **Responsive Async Architecture & Immutable Launch Plans**
   - Subprocess probing (10s timeout + cancel), GPU device enumeration (`--list-devices`), GGUF inspection, validation, debounced auto-save, and server shutdown all run off the GUI thread.
-  - Every launch builds an immutable `LaunchPlan` snapshot, ensuring command preview, pre-launch validation, launched argv, and live API endpoints stay consistent even if you edit fields while a server is running.
+  - Each launch snapshots the validated command and live API endpoints. Edits update the next launch preview.
 - **Cross-Platform Process Supervision & Live Logs**
   - Manages server lifecycle states (`Stopped → Starting → Loading → Ready / Unhealthy → Stopping`) with `/health` polling and virtualized 5,000-line ANSI-stripped logs.
   - Cleans up child processes on exit via Win32 Job Objects on Windows and dedicated process groups (`setsid` + `killpg`, plus Linux `PR_SET_PDEATHSIG`) on Unix.
@@ -158,7 +188,7 @@ Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURI
 
 - Native Router Mode (`--models-preset models.ini`) bidirectional comment-preserving visual editor
 - Interactive multi-GPU device selector and `--tensor-split` ratio helper
-- Optional minimize-to-system-tray background mode and custom application icons
+- Optional minimize-to-system-tray background mode
 
 ---
 

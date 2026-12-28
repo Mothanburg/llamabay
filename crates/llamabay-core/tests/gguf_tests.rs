@@ -109,3 +109,26 @@ fn finds_sibling_mmproj_ranked_by_similarity() {
     assert_eq!(matches[0], mmproj_match);
     assert_eq!(matches[1], mmproj_other);
 }
+
+#[test]
+fn rejects_excessive_array_depth_and_count() {
+    let dir = tempdir().unwrap();
+    for count in [1, u64::MAX] {
+        let mut buf = b"GGUF".to_vec();
+        write_u32(&mut buf, 3);
+        write_u64(&mut buf, 0);
+        write_u64(&mut buf, 1);
+        write_gguf_str(&mut buf, "unused");
+        write_u32(&mut buf, 9);
+        for _ in 0..12 {
+            write_u32(&mut buf, 9);
+            write_u64(&mut buf, count);
+        }
+        let path = dir.path().join("array.gguf");
+        fs::write(&path, buf).unwrap();
+        assert_eq!(
+            read_gguf_summary(&path).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+    }
+}

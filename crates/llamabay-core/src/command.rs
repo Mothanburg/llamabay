@@ -29,6 +29,10 @@ impl CommandBuildError {
 /// Derived local HTTP endpoints for a configured server instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EndpointInfo {
+    pub webui_enabled: bool,
+    pub authenticated: bool,
+    pub embeddings: bool,
+    pub alias: Option<String>,
     pub scheme: String,
     pub host: String,
     pub port: u16,
@@ -39,13 +43,34 @@ pub struct EndpointInfo {
 }
 
 impl EndpointInfo {
-    /// Generate a ready-to-run `curl` test command targeting `/v1/chat/completions`.
+    /// Build a POSIX curl example for this server snapshot.
     pub fn curl_snippet(&self, model_alias: Option<&str>) -> String {
-        let model = model_alias.unwrap_or("local-model");
-        format!(
-            "curl {}/chat/completions \\\n  -H \"Content-Type: application/json\" \\\n  -d '{{\"model\":\"{}\",\"messages\":[{{\"role\":\"user\",\"content\":\"Hello!\"}}]}}'",
-            self.openai_base_url, model
-        )
+        let model = model_alias
+            .or(self.alias.as_deref())
+            .unwrap_or("local-model");
+        let (route, json) = if self.embeddings {
+            (
+                "embeddings",
+                serde_json::json!({"model":model,"input":"Hello!"}),
+            )
+        } else {
+            (
+                "chat/completions",
+                serde_json::json!({"model":model,"messages":[{"role":"user","content":"Hello!"}]}),
+            )
+        };
+        let mut cmd = format_command_bash(&[
+            "curl".into(),
+            format!("{}/{route}", self.openai_base_url),
+            "-H".into(),
+            "Content-Type: application/json".into(),
+        ]);
+        if self.authenticated {
+            cmd.push_str(" -H \"Authorization: Bearer $LLAMA_API_KEY\"");
+        }
+        cmd.push_str(" -d ");
+        cmd.push_str(&format_command_bash(&[json.to_string()]));
+        cmd
     }
 }
 
@@ -73,13 +98,16 @@ pub fn build_argv(
         if !spec.is_applicable(values, catalog) {
             continue;
         }
-        let val = values.get(&spec.canonical_flag).or_else(|| {
-            if spec.emit == EmitPolicy::Always {
-                spec.initial.as_ref()
-            } else {
-                None
-            }
-        });
+        let val = values
+            .get(&spec.canonical_flag)
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                if spec.emit == EmitPolicy::Always {
+                    spec.initial.as_ref()
+                } else {
+                    None
+                }
+            });
 
         if let Some(v) = val {
             append_param(&mut argv, spec, v)?;
@@ -340,6 +368,74 @@ pub fn extra_has_flag(tokens: &[String], flag_names: &[&str]) -> bool {
     tokens.iter().any(|t| flag_names.contains(&t.as_str()))
 }
 
+/// Apply structured emission rules, then overlay extra arguments in order.
+/// Track overrides so errors point to the editor that supplied the value.
+pub(crate) fn effective_values(
+    catalog: &Catalog,
+    values: &ParamValues,
+    extra: &str,
+) -> (ParamValues, std::collections::HashSet<String>) {
+    let mut result = catalog.default_values();
+    for spec in &catalog.params {
+        if spec.is_applicable(values, catalog)
+            && let Some(value) = values.get(&spec.canonical_flag).filter(|v| !v.is_empty())
+        {
+            result.insert(spec.canonical_flag.clone(), value.clone());
+        }
+    }
+    let mut overrides = std::collections::HashSet::new();
+    let tokens = split_extra_args(extra).unwrap_or_default();
+    let mut iter = tokens.iter().peekable();
+    while let Some(token) = iter.next() {
+        let (flag, inline) = token
+            .split_once('=')
+            .map_or((token.as_str(), None), |(k, v)| (k, Some(v)));
+        if !flag.starts_with('-') {
+            continue;
+        }
+        let spec = catalog.get(flag);
+        let canonical = catalog.resolve_flag(flag).unwrap_or(match flag {
+            "--webui" | "--no-ui" | "--no-webui" => "--ui",
+            "-m" => "--model",
+            "-a" => "--alias",
+            "-hf" => "--hf-repo",
+            _ => flag,
+        });
+        let switch = matches!(
+            flag,
+            "--ui"
+                | "--webui"
+                | "--no-ui"
+                | "--no-webui"
+                | "--reuse-port"
+                | "--agent"
+                | "--connect"
+                | "--ui-mcp-proxy"
+        ) || spec
+            .is_some_and(|s| matches!(s.widget, WidgetKind::Switch | WidgetKind::Tristate));
+        let value = if switch {
+            ParamValue::Bool(
+                !flag.starts_with("--no-") && !matches!(inline, Some("false" | "off" | "0")),
+            )
+        } else if let Some(v) = inline {
+            ParamValue::Text(v.into())
+        } else if spec.is_some_and(|s| s.widget == WidgetKind::TwoValues) {
+            ParamValue::Text(format!(
+                "{} {}",
+                iter.next().map_or("", String::as_str),
+                iter.next().map_or("", String::as_str)
+            ))
+        } else if spec.is_some() || iter.peek().is_some_and(|s| !s.starts_with('-')) {
+            ParamValue::Text(iter.next().cloned().unwrap_or_default())
+        } else {
+            continue;
+        };
+        result.insert(canonical.into(), value);
+        overrides.insert(canonical.into());
+    }
+    (result, overrides)
+}
+
 /// Derive `web_url`, `health_url`, OpenAI `/v1`, and Anthropic base URLs from current parameters.
 pub fn extract_endpoint_urls(values: &ParamValues, catalog: &Catalog) -> EndpointInfo {
     extract_endpoint_urls_with_extra(values, catalog, "")
@@ -351,12 +447,12 @@ pub fn extract_endpoint_urls_with_extra(
     catalog: &Catalog,
     extra_args: &str,
 ) -> EndpointInfo {
-    let extra_tokens = split_extra_args(extra_args).unwrap_or_default();
+    let (values, _) = effective_values(catalog, values, extra_args);
+    endpoint_from_effective(&values, catalog)
+}
 
-    let get_str = |flag: &str, aliases: &[&str]| -> Option<String> {
-        if let Some(overridden) = extract_extra_flag_value(&extra_tokens, aliases) {
-            return Some(overridden);
-        }
+pub(crate) fn endpoint_from_effective(values: &ParamValues, catalog: &Catalog) -> EndpointInfo {
+    let get_str = |flag: &str| -> Option<String> {
         let key = catalog.resolve_flag(flag).unwrap_or(flag);
         values
             .get(key)
@@ -365,7 +461,7 @@ pub fn extract_endpoint_urls_with_extra(
             .filter(|s| !s.is_empty())
     };
 
-    let raw_host = get_str("--host", &["--host"]).unwrap_or_else(|| "127.0.0.1".to_string());
+    let raw_host = get_str("--host").unwrap_or_else(|| "127.0.0.1".to_string());
     let first_host = raw_host
         .split(',')
         .next()
@@ -374,21 +470,20 @@ pub fn extract_endpoint_urls_with_extra(
         .to_string();
 
     let connect_host = match first_host.as_str() {
-        "" | "0.0.0.0" => "127.0.0.1".to_string(),
+        "" | "0.0.0.0" | "localhost" => "127.0.0.1".to_string(),
         "::" => "[::1]".to_string(),
         h if h.contains(':') && !h.starts_with('[') => format!("[{h}]"),
         h => h.to_string(),
     };
 
-    let port = get_str("--port", &["--port"])
+    let port = get_str("--port")
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(9931);
 
-    let has_ssl = get_str("--ssl-key-file", &["--ssl-key-file"]).is_some()
-        && get_str("--ssl-cert-file", &["--ssl-cert-file"]).is_some();
+    let has_ssl = get_str("--ssl-key-file").is_some() && get_str("--ssl-cert-file").is_some();
     let scheme = if has_ssl { "https" } else { "http" }.to_string();
 
-    let prefix = get_str("--api-prefix", &["--api-prefix"])
+    let prefix = get_str("--api-prefix")
         .map(|p| {
             let trimmed = p.trim_end_matches('/');
             if trimmed.is_empty() {
@@ -403,10 +498,25 @@ pub fn extract_endpoint_urls_with_extra(
 
     let origin = format!("{scheme}://{connect_host}:{port}{prefix}");
     EndpointInfo {
+        webui_enabled: values
+            .get(catalog.resolve_flag("--ui").unwrap_or("--ui"))
+            .and_then(ParamValue::as_bool)
+            != Some(false),
+        embeddings: values
+            .get(
+                catalog
+                    .resolve_flag("--embeddings")
+                    .unwrap_or("--embeddings"),
+            )
+            .and_then(ParamValue::as_bool)
+            == Some(true),
+        authenticated: get_str("--api-key").is_some() || get_str("--api-key-file").is_some(),
+        alias: get_str("--alias").and_then(|s| s.split(',').next().map(str::to_owned)),
         scheme,
         host: connect_host,
         port,
-        web_url: origin.clone(),
+        // llama.cpp serves the UI at the prefix directory, e.g. /local/ (not /local).
+        web_url: format!("{origin}/"),
         health_url: format!("{origin}/health"),
         openai_base_url: format!("{origin}/v1"),
         anthropic_base_url: origin,

@@ -1,5 +1,7 @@
 //! LlamaBay (`llamabay`) — Cross-platform single-binary GUI launcher for `llama.cpp` server.
 
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod assets;
 mod async_ops;
@@ -91,6 +93,18 @@ fn print_help() {
 }
 
 fn main() {
+    // Use the parent's console for CLI output without opening one on desktop launch.
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn AttachConsole(pid: u32) -> i32;
+        }
+        // SAFETY: ATTACH_PARENT_PROCESS takes no pointers or owned handles.
+        unsafe {
+            AttachConsole(u32::MAX);
+        }
+    }
     let cli = match parse_cli_args() {
         Ok(c) => c,
         Err(err) => {
@@ -177,6 +191,7 @@ fn main() {
 
             let bounds = Bounds::centered(None, size(px(1280.0), px(860.0)), cx);
             let options = WindowOptions {
+                window_min_size: Some(size(px(640.), px(480.))),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some("LlamaBay".into()),
@@ -290,7 +305,7 @@ mod tests {
             view.update(cx, |app, cx| {
                 app.toggle_locale(window, cx);
                 assert_eq!(app.view.locale, "zh-CN");
-                assert_eq!(i18n::tr("header.start"), "启动");
+                assert_eq!(i18n::tr("header.start"), "启动服务");
                 assert_eq!(i18n::tr("header.more"), "更多");
                 assert_eq!(i18n::tr("browser.quick_settings"), "常用配置");
                 assert_eq!(i18n::tr("browser.advanced_params"), "高级参数");
@@ -332,9 +347,9 @@ mod tests {
                 app.runtime.logs = (0..5_000).map(|i| format!("log-entry-{i}")).collect();
                 app.sync_filtered_logs();
                 app.view.drawer_visible = true;
-                assert_eq!(app.filtered_logs.len(), 5_000);
-                assert_eq!(app.filtered_logs[0], "log-entry-0");
-                assert_eq!(app.filtered_logs[4_999], "log-entry-4999");
+                assert_eq!(app.runtime.logs.len(), 5_000);
+                assert_eq!(app.log_line(0).unwrap(), "log-entry-0");
+                assert_eq!(app.log_line(4999).unwrap(), "log-entry-4999");
                 cx.notify();
             });
         });
@@ -495,7 +510,10 @@ mod tests {
         let (view, vcx) = cx.add_window_view(|window, cx| {
             LlamaBayApp::new(
                 state_dir,
-                AppState::default(),
+                AppState {
+                    launcher: preset.launcher.clone(),
+                    ..Default::default()
+                },
                 Some((preset_path, preset)),
                 None,
                 window,
@@ -668,5 +686,95 @@ mod tests {
         });
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[gpui_kit::test]
+    async fn reset_only_affects_matching_rows(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, vcx) = cx.add_window_view(|w, cx| {
+            LlamaBayApp::new_with_help_fixture(
+                std::env::temp_dir().join("llamabay-reset-test"),
+                FIXTURE_B13499,
+                w,
+                cx,
+            )
+        });
+        vcx.update(|w, cx| {
+            view.update(cx, |app, cx| {
+                for (flag, value) in [
+                    ("--model", "model.gguf"),
+                    ("--ctx-size", "8192"),
+                    ("--port", "12763"),
+                ] {
+                    app.set_param_value(flag, Some(ParamValue::Text(value.into())), w, cx);
+                }
+                app.update_search_query("--port".into());
+                app.reset_group(llamabay_core::overlay::GroupId::Core, w, cx);
+                assert_eq!(app.get_param_text("--port"), "9931");
+                assert_eq!(app.get_param_text("--ctx-size"), "8192");
+                assert_eq!(app.get_param_text("--model"), "model.gguf");
+                app.update_search_query(String::new());
+                app.reset_group(llamabay_core::overlay::GroupId::Core, w, cx);
+                assert_eq!(app.get_param_text("--model"), "model.gguf");
+            })
+        });
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    async fn stop_works_while_browser_is_blocked(cx: &mut gpui_kit::TestAppContext) {
+        use std::time::Duration;
+        cx.update(gpui_kit::init);
+        let (view, vcx) = cx.add_window_view(|w, cx| {
+            LlamaBayApp::new_with_help_fixture(
+                std::env::temp_dir().join("llamabay-browser-test"),
+                FIXTURE_B13499,
+                w,
+                cx,
+            )
+        });
+        let (started, wait_start) = std::sync::mpsc::channel();
+        let (release, wait_release) = std::sync::mpsc::channel();
+        vcx.update(|w, cx| {
+            view.update(cx, |app, cx| {
+                app.runtime
+                    .runner
+                    .start(llamabay_core::runner::LaunchRequest::new(vec![
+                        "sleep".into(),
+                        "30".into(),
+                    ]))
+                    .unwrap();
+                app.runtime.server_state = ServerState::Ready;
+                app.open_url_with(
+                    "http://127.0.0.1".into(),
+                    move |_| {
+                        started.send(()).unwrap();
+                        wait_release
+                            .recv_timeout(Duration::from_secs(5))
+                            .map_err(|e| e.to_string())
+                    },
+                    w,
+                    cx,
+                );
+            })
+        });
+        vcx.run_until_parked();
+        wait_start.recv_timeout(Duration::from_secs(2)).unwrap();
+        vcx.update(|w, cx| {
+            view.update(cx, |app, cx| {
+                app.stop_server(w, cx);
+                assert_eq!(app.runtime.server_state, ServerState::Stopping);
+            })
+        });
+        for _ in 0..100 {
+            vcx.run_until_parked();
+            if vcx.update(|_, cx| view.read(cx).runtime.server_state == ServerState::Stopped) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            vcx.executor().advance_clock(Duration::from_millis(25));
+        }
+        vcx.update(|_, cx| assert_eq!(view.read(cx).runtime.server_state, ServerState::Stopped));
+        release.send(()).unwrap();
     }
 }

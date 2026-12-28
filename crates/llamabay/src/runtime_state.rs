@@ -36,14 +36,8 @@ impl RuntimeState {
     /// Synchronize the rendered log snapshot only when the runner's ring buffer version changed.
     /// Returns `true` if new lines arrived.
     pub fn sync_logs_if_changed(&mut self) -> bool {
-        let version = self.runner.log_version();
-        if version == self.seen_log_version {
-            return false;
-        }
-        let (ver, lines) = self.runner.logs_snapshot_with_version();
-        self.seen_log_version = ver;
-        self.logs = lines;
-        true
+        self.runner
+            .sync_logs(&mut self.seen_log_version, &mut self.logs)
     }
 
     pub fn clear_logs(&mut self) {

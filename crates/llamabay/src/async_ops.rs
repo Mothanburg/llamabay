@@ -2,7 +2,7 @@
 //! while resuming GPUI tasks strictly through GPUI's own [`BackgroundExecutor`] timer so
 //! both production desktops and GPUI's deterministic `TestScheduler` stay happy and responsive.
 
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
@@ -12,19 +12,24 @@ use gpui_kit::BackgroundExecutor;
 pub async fn spawn_blocking_thread<T: Send + 'static>(
     executor: &BackgroundExecutor,
     work: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    let slot: Arc<Mutex<Option<T>>> = Arc::new(Mutex::new(None));
-    let slot_bg = slot.clone();
-    thread::spawn(move || {
-        let value = work();
-        let mut guard = slot_bg.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(value);
-    });
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|e| e.to_string())?;
+    receive(executor, rx).await
+}
 
+pub async fn receive<T>(executor: &BackgroundExecutor, rx: mpsc::Receiver<T>) -> Result<T, String> {
     loop {
-        if let Some(val) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            return val;
+        match rx.try_recv() {
+            Ok(value) => return Ok(value),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                return Err("Background operation failed".into());
+            }
+            Err(mpsc::TryRecvError::Empty) => executor.timer(Duration::from_millis(15)).await,
         }
-        executor.timer(Duration::from_millis(15)).await;
     }
 }

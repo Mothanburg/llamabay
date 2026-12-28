@@ -31,6 +31,12 @@ pub enum ShellKind {
 pub struct ViewState {
     pub theme_mode: AppThemeMode,
     pub locale: String,
+    pub target: String,
+    pub logs_cleared: bool,
+    pub inspection_in_flight: bool,
+    pub validation_in_flight: bool,
+    pub cancel_start: bool,
+    pub close_after_start: bool,
     pub search_query: String,
     pub filter_mode: ParamFilter,
     pub expanded_groups: HashSet<GroupId>,
@@ -55,10 +61,16 @@ pub struct ViewState {
 }
 
 impl ViewState {
-    pub fn new(theme_raw: &str, locale: String, has_extra_args: bool) -> Self {
+    pub fn new(theme_raw: &str, locale: String) -> Self {
         Self {
             theme_mode: AppThemeMode::parse(theme_raw),
             locale,
+            target: String::new(),
+            logs_cleared: false,
+            inspection_in_flight: false,
+            validation_in_flight: false,
+            cancel_start: false,
+            close_after_start: false,
             search_query: String::new(),
             filter_mode: ParamFilter::All,
             expanded_groups: HashSet::new(),
@@ -74,7 +86,7 @@ impl ViewState {
             log_filter_query: String::new(),
             launcher_settings_expanded: false,
             advanced_params_expanded: false,
-            extra_args_expanded: has_extra_args,
+            extra_args_expanded: false,
             has_attempted_launch: false,
             touched_flags: HashSet::new(),
             is_probing_binary: false,

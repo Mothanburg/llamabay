@@ -33,47 +33,42 @@ struct DevicesDialogState {
 
 impl LlamaBayApp {
     pub(crate) fn open_save_preset_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let presets_dir = self.editor.state_dir.join("presets");
-        let _ = std::fs::create_dir_all(&presets_dir);
-        let rx = cx.prompt_for_new_path(&presets_dir, Some("preset.json"));
+        let dir = self.editor.state_dir.clone();
+        let rx = cx.prompt_for_new_path(&dir, Some("preset.json"));
+        let state = self.editor.app_state.clone();
+        let catalog = self.editor.catalog.clone();
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = rx.await {
-                let _ = this.update_in(cx, |app, window, cx| {
+            let result = match rx.await {
+                Ok(Ok(Some(path))) => spawn_blocking_thread(cx.background_executor(), move || {
                     let name = path
                         .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Preset")
-                        .to_string();
-                    let preset = PresetFile::new(
-                        name,
-                        app.editor.app_state.launcher.clone(),
-                        &app.editor.app_state.params,
-                        &app.editor.catalog,
-                    );
-                    match preset.save(&path, &app.editor.catalog) {
-                        Ok(()) => {
-                            let p = path.display().to_string();
-                            window.push_notification(
-                                Notification::success(i18n::tr_fmt(
-                                    "dialog.preset_saved",
-                                    &[("path", &p)],
-                                )),
-                                cx,
-                            );
-                        }
-                        Err(err) => {
-                            let e = err.to_string();
-                            window.push_notification(
-                                Notification::error(i18n::tr_fmt(
-                                    "dialog.preset_error",
-                                    &[("error", &e)],
-                                )),
-                                cx,
-                            );
-                        }
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let preset = PresetFile::new(name, state.launcher, &state.params, &catalog);
+                    preset
+                        .save(&path, &catalog)
+                        .map(|_| path)
+                        .map_err(|e| e.to_string())
+                })
+                .await
+                .and_then(|r| r),
+                Ok(Ok(None)) => return,
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(err) => Err(err.to_string()),
+            };
+            let _ = this.update_in(cx, |_, window, cx| {
+                let notice = match result {
+                    Ok(path) => Notification::success(i18n::tr_fmt(
+                        "dialog.preset_saved",
+                        &[("path", &path.display().to_string())],
+                    )),
+                    Err(e) => {
+                        Notification::error(i18n::tr_fmt("dialog.preset_error", &[("error", &e)]))
                     }
-                });
-            }
+                };
+                window.push_notification(notice, cx);
+            });
         })
         .detach();
     }
@@ -84,31 +79,117 @@ impl LlamaBayApp {
             i18n::tr("header.load_preset"),
             window,
             cx,
-            |app, path, window, cx| match PresetFile::load(&path) {
-                Ok(preset) => {
-                    if app.preset_has_foreign_executable(&preset) {
-                        app.open_foreign_binary_confirm_dialog(path, preset, window, cx);
-                    } else {
-                        app.apply_preset(preset, true, window, cx);
-                        let p = path.display().to_string();
-                        window.push_notification(
-                            Notification::success(i18n::tr_fmt(
-                                "dialog.preset_loaded",
-                                &[("path", &p)],
-                            )),
-                            cx,
-                        );
-                    }
-                }
-                Err(err) => {
-                    let e = err.to_string();
-                    window.push_notification(
-                        Notification::error(i18n::tr_fmt("dialog.preset_error", &[("error", &e)])),
-                        cx,
-                    );
-                }
+            |_, path, window, cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    let file = path.clone();
+                    let result = spawn_blocking_thread(cx.background_executor(), move || {
+                        PresetFile::load(&file).map_err(|e| e.to_string())
+                    })
+                    .await
+                    .and_then(|r| r);
+                    let _ = this.update_in(cx, |app, window, cx| match result {
+                        Ok(preset) if app.preset_has_foreign_executable(&preset) => {
+                            app.open_foreign_binary_confirm_dialog(path, preset, window, cx)
+                        }
+                        Ok(preset) => {
+                            app.apply_preset(preset, true, window, cx);
+                            window.push_notification(
+                                Notification::success(i18n::tr_fmt(
+                                    "dialog.preset_loaded",
+                                    &[("path", &path.display().to_string())],
+                                )),
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            window.push_notification(
+                                Notification::error(i18n::tr_fmt(
+                                    "dialog.preset_error",
+                                    &[("error", &e)],
+                                )),
+                                cx,
+                            );
+                        }
+                    });
+                })
+                .detach();
             },
         );
+    }
+
+    pub(crate) fn confirm_reset(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let weak = weak.clone();
+            dialog
+                .title(i18n::tr("header.reset_all"))
+                .child(i18n::tr("release.confirm_reset"))
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("reset-cancel")
+                                .label(i18n::tr("dialog.cancel"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("reset-confirm")
+                                .danger()
+                                .label(i18n::tr("header.reset_all"))
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    if let Some(app) = weak.upgrade() {
+                                        app.update(cx, |a, cx| a.reset_all(w, cx));
+                                    }
+                                }),
+                        ),
+                )
+        });
+    }
+
+    pub(crate) fn confirm_close(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let remember = Rc::new(std::cell::Cell::new(false));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let weak = weak.clone();
+            let choice = remember.clone();
+            let save = remember.clone();
+            dialog
+                .title(i18n::tr("release.stop_exit"))
+                .child(i18n::tr("release.close_notice"))
+                .child(
+                    Checkbox::new("remember")
+                        .label(i18n::tr("release.remember"))
+                        .checked(remember.get())
+                        .on_change(move |v, _, _| choice.set(*v)),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("exit-cancel")
+                                .label(i18n::tr("dialog.cancel"))
+                                .on_click(|_, w, cx| w.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("exit-confirm")
+                                .danger()
+                                .label(i18n::tr("release.stop_exit"))
+                                .on_click(move |_, w, cx| {
+                                    w.close_dialog(cx);
+                                    if let Some(app) = weak.upgrade() {
+                                        app.update(cx, |a, cx| {
+                                            a.editor.app_state.skip_close_confirmation = save.get();
+                                            a.editor.dirty_save = true;
+                                            a.finish_close(w, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                )
+        });
     }
 
     pub(crate) fn open_foreign_binary_confirm_dialog(
@@ -511,7 +592,8 @@ impl LlamaBayApp {
                 probe_devices_with_options(&binary, DEFAULT_PROBE_TIMEOUT, None)
                     .map_err(|e| e.message)
             })
-            .await;
+            .await
+            .and_then(|r| r);
 
             let _ = this.update_in(cx, |app, window, cx| {
                 if app.editor.devices_gen != my_gen {

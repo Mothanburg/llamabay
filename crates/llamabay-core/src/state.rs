@@ -55,6 +55,10 @@ pub struct AppState {
     #[serde(default = "default_theme")]
     pub theme: String,
     #[serde(default)]
+    pub drawer_height: Option<u16>,
+    #[serde(default)]
+    pub skip_close_confirmation: bool,
+    #[serde(default)]
     pub last_binary_version: Option<String>,
     #[serde(default)]
     pub known_flags_snapshot: Vec<String>,
@@ -80,6 +84,8 @@ impl Default for AppState {
             recent_drafts: Vec::new(),
             locale: None,
             theme: default_theme(),
+            drawer_height: None,
+            skip_close_confirmation: false,
             last_binary_version: None,
             known_flags_snapshot: Vec::new(),
         }

@@ -1,8 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use llamabay_core::binary::{BinaryInfo, BinaryMode};
 use llamabay_core::catalog::{Catalog, ParamValue};
@@ -171,6 +168,11 @@ fn two_phase_mmproj_finder_handles_large_directories_fast() {
 fn binary_probe_respects_timeout_and_cancel() {
     use llamabay_core::binary::probe_binary_with_options;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::{Duration, Instant};
 
     let dir = tempdir().unwrap();
     let slow_bin = dir.path().join("llama-server");
@@ -206,4 +208,92 @@ fn binary_probe_respects_timeout_and_cancel() {
         "expected cancelled error, got: {err_cancel:?}"
     );
     assert!(start_cancel.elapsed() < Duration::from_secs(3));
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_mode_must_return_server_help() {
+    use llamabay_core::binary::probe_binary;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let bin = dir.path().join("llama");
+    std::fs::write(&bin,"#!/bin/sh\nif [ \"$1\" = server ]; then echo '--port N          port'; echo '--host HOST          host'; else echo 'Usage: llama <command>'; fi\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(probe_binary(&bin, Some("none")).is_err());
+    assert!(probe_binary(&bin, Some("serve")).is_err());
+    assert_eq!(
+        probe_binary(&bin, None).unwrap().0.mode.subcommand(),
+        Some("server")
+    );
+}
+
+#[test]
+fn effective_arguments_cover_sources_overrides_ui_risks_and_curl() {
+    let catalog = Catalog::from_help(FIXTURE_B13499);
+    let dir = tempdir().unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let build = |values: &_, extra: &str| {
+        LaunchPlan::build(
+            None,
+            exe.to_str().unwrap(),
+            None,
+            dir.path().to_str().unwrap(),
+            &catalog,
+            values,
+            extra,
+            ValidateOptions {
+                check_port: false,
+                check_paths: true,
+            },
+        )
+    };
+    let mut values = catalog.default_values();
+    values.insert("--hf-repo".into(), ParamValue::Text("owner/model".into()));
+    values.insert("--hf-file".into(), ParamValue::Text("remote.gguf".into()));
+    assert_eq!(
+        catalog.get("--hf-file").unwrap().widget,
+        llamabay_core::overlay::WidgetKind::Text
+    );
+    assert!(build(&values, "").validation.is_ok());
+    values = catalog.default_values();
+    values.insert("--port".into(), ParamValue::Text("77777".into()));
+    let plan = build(
+        &values,
+        r#"--models-dir . --port=11743 --host 192.168.1.10 --agent --no-webui -a 'a"b' "#,
+    );
+    assert!(plan.validation.is_ok(), "{:?}", plan.validation.errors);
+    assert!(
+        plan.validation
+            .warnings
+            .iter()
+            .any(|w| w.focus_key.as_deref() == Some("--api-key"))
+    );
+    assert!(
+        plan.validation
+            .warnings
+            .iter()
+            .any(|w| w.focus_key.is_none())
+    );
+    assert!(!plan.endpoint.webui_enabled);
+    assert_eq!(plan.endpoint.port, 11743);
+    let cmd = shlex::split(&plan.endpoint.curl_snippet(None)).unwrap();
+    let json: serde_json::Value = serde_json::from_str(cmd.last().unwrap()).unwrap();
+    assert_eq!(json["model"], "a\"b");
+    let plan = build(
+        &catalog.default_values(),
+        "--models-dir . --api-key=demo-test --api-prefix /local --no-ui",
+    );
+    assert!(!plan.endpoint.webui_enabled);
+    let curl = plan.endpoint.curl_snippet(None);
+    assert!(curl.contains("$LLAMA_API_KEY") && !curl.contains("demo-test"));
+    assert!(curl.contains("/local/v1/chat/completions"));
+    std::fs::write(dir.path().join("bad.gguf"), b"{}").unwrap();
+    assert!(
+        !build(&catalog.default_values(), "-m bad.gguf")
+            .validation
+            .is_ok()
+    );
+    std::fs::write(dir.path().join("bad.gguf"), b"GGUF\x09\0\0\0").unwrap();
+    let plan = build(&catalog.default_values(), "-m bad.gguf");
+    assert!(plan.validation.is_ok() && !plan.validation.warnings.is_empty());
 }

@@ -8,7 +8,10 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _, h_flex,
 };
-use gpui_kit::{Anchor, Context, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{
+    Anchor, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 use llamabay_core::i18n;
 use llamabay_core::runner::ServerState;
 
@@ -18,12 +21,15 @@ use crate::theme::status_tag;
 impl LlamaBayApp {
     pub(crate) fn render_header(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_active = self.runtime.server_state.is_active();
+        let width = window.viewport_size().width;
+        let compact = width < gpui_kit::px(900.);
+        let is_active = self.runtime.server_state.is_active() || self.view.is_starting_launch;
         let is_stopping = matches!(self.runtime.server_state, ServerState::Stopping);
-        let can_open_webui = self.runtime.server_state.can_open_webui();
+        let can_open_webui =
+            self.runtime.server_state.can_open_webui() && self.effective_endpoint().webui_enabled;
         let (pill, pill_label) = status_tag(&self.runtime.server_state);
 
         let version_badge = if self.view.is_probing_binary {
@@ -35,7 +41,7 @@ impl LlamaBayApp {
             )
         } else {
             self.editor.binary_info.as_ref().map(|bin| {
-                let text = if bin.version_short.is_empty() {
+                let text = if bin.version_short.is_empty() || width < gpui_kit::px(1100.) {
                     bin.mode.display_badge()
                 } else {
                     format!("{} · {}", bin.mode.display_badge(), bin.version_short)
@@ -52,8 +58,12 @@ impl LlamaBayApp {
 
         let app_weak = cx.entity().downgrade();
         let has_secrets = self.editor.draft_plan.has_secrets;
-        let theme_icon = self.view.theme_mode.icon();
-        let theme_label = self.view.theme_mode.label();
+        let current = self.view.theme_mode;
+        let language = if self.view.locale == "zh-CN" {
+            "Switch to English"
+        } else {
+            "切换到中文"
+        };
 
         let mut left = h_flex()
             .gap_2p5()
@@ -72,8 +82,21 @@ impl LlamaBayApp {
             )
             .child(pill.child(pill_label));
 
-        if let Some(badge) = version_badge {
-            left = left.child(badge);
+        if !compact && let Some(badge) = version_badge {
+            let version = self
+                .editor
+                .binary_info
+                .as_ref()
+                .map(|b| b.version_raw.clone())
+                .unwrap_or_default();
+            left = left.child(
+                div()
+                    .id("version")
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(version.clone()).build(w, cx)
+                    })
+                    .child(badge),
+            );
         }
 
         let more_menu = Button::new("hdr-more")
@@ -81,7 +104,7 @@ impl LlamaBayApp {
             .small()
             .icon(IconName::Ellipsis)
             .label(i18n::tr("header.more"))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
                 let w_api = app_weak.clone();
                 let w_cmd = app_weak.clone();
                 let w_cmd_full = app_weak.clone();
@@ -133,6 +156,18 @@ impl LlamaBayApp {
                     );
                 }
 
+                if compact {
+                    let lang = app_weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(language)
+                            .icon(IconName::Languages)
+                            .on_click(move |_, w, cx| {
+                                if let Some(a) = lang.upgrade() {
+                                    a.update(cx, |a, cx| a.toggle_locale(w, cx));
+                                }
+                            }),
+                    );
+                }
                 menu.separator()
                     .item(
                         PopupMenuItem::new(i18n::tr("header.save_preset"))
@@ -174,21 +209,36 @@ impl LlamaBayApp {
                                 }
                             }),
                     )
-                    .item(
-                        PopupMenuItem::new(theme_label.clone())
-                            .icon(theme_icon)
-                            .on_click(move |_, window, cx| {
-                                if let Some(app) = w_theme.upgrade() {
-                                    app.update(cx, |a, cx| a.cycle_theme(window, cx));
-                                }
-                            }),
+                    .submenu(
+                        i18n::tr("release.theme"),
+                        window,
+                        cx,
+                        move |mut menu, _, _| {
+                            use crate::theme::AppThemeMode::*;
+                            for mode in [System, Light, Dark] {
+                                let weak = w_theme.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(mode.label())
+                                        .icon(mode.icon())
+                                        .checked(current == mode)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(app) = weak.upgrade() {
+                                                app.update(cx, |a, cx| {
+                                                    a.set_theme(mode, window, cx)
+                                                });
+                                            }
+                                        }),
+                                );
+                            }
+                            menu
+                        },
                     )
                     .item(
                         PopupMenuItem::new(i18n::tr("header.reset_all"))
                             .icon(IconName::RotateCcw)
                             .on_click(move |_, window, cx| {
                                 if let Some(app) = w_reset.upgrade() {
-                                    app.update(cx, |a, cx| a.reset_all(window, cx));
+                                    app.update(cx, |a, cx| a.confirm_reset(window, cx));
                                 }
                             }),
                     )
@@ -247,21 +297,22 @@ impl LlamaBayApp {
                             .icon(IconName::ExternalLink)
                             .label(i18n::tr("header.open_webui"))
                             .disabled(!can_open_webui)
-                            .on_click(cx.listener(|this, _, _, _| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 let url = this.effective_endpoint().web_url.clone();
-                                let _ = open::that(&url);
+                                this.open_url(url, window, cx);
                             })),
                     )
-                    .child(
+                    .children((!compact).then(|| {
                         Button::new("hdr-locale")
+                            .tooltip(language)
                             .ghost()
                             .small()
                             .icon(IconName::Languages)
                             .label(locale_label)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_locale(window, cx);
-                            })),
-                    )
+                            }))
+                    }))
                     .child(more_menu),
             )
     }

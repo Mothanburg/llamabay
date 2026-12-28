@@ -6,6 +6,7 @@ GenericName[zh_CN]=llama.cpp 服务启动器
 Comment=Cross-platform GUI launcher for llama.cpp server
 Comment[zh_CN]=跨平台 llama.cpp 服务图形化启动器
 Exec=llamabay
+Icon=llamabay
 Terminal=false
 Categories=Development;Utility;
 Keywords=llama.cpp;LLM;AI;GGUF;server;

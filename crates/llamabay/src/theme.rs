@@ -33,14 +33,6 @@ impl AppThemeMode {
         }
     }
 
-    pub fn next(self) -> Self {
-        match self {
-            Self::System => Self::Light,
-            Self::Light => Self::Dark,
-            Self::Dark => Self::System,
-        }
-    }
-
     pub fn label(self) -> String {
         match self {
             Self::System => i18n::tr("header.theme_system"),

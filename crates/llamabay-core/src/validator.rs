@@ -8,7 +8,7 @@ use rust_i18n::t;
 
 use crate::binary::resolve_executable;
 use crate::catalog::{Catalog, ParamSpec, ParamValue, ParamValues};
-use crate::command::{extra_has_flag, extract_extra_flag_value, split_extra_args};
+use crate::command::{effective_values, split_extra_args};
 use crate::overlay::WidgetKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +104,9 @@ pub fn validate_launch(
         p
     };
 
+    let structured = values;
+    let (effective, overrides) = effective_values(catalog, values, extra_args);
+    let values = &effective;
     let get_str = |flag: &str| -> String {
         let key = catalog.resolve_flag(flag).unwrap_or(flag);
         values
@@ -166,7 +169,7 @@ pub fn validate_launch(
 
     // Per-parameter checks
     for spec in &catalog.params {
-        if !spec.is_applicable(values, catalog) {
+        if !overrides.contains(&spec.canonical_flag) && !spec.is_applicable(values, catalog) {
             continue;
         }
         let Some(value) = values.get(&spec.canonical_flag) else {
@@ -176,6 +179,9 @@ pub fn validate_launch(
             continue;
         }
 
+        if spec.canonical_flag == "--port" {
+            continue;
+        }
         match spec.widget {
             WidgetKind::Int | WidgetKind::Float | WidgetKind::SliderFloat => {
                 validate_number(spec, value, &mut report);
@@ -198,19 +204,22 @@ pub fn validate_launch(
     }
 
     // Port availability & security checks (accounting for overrides in extra_args)
-    let extra_tokens_ok = split_extra_args(extra_args).unwrap_or_default();
-    let port_str = extract_extra_flag_value(&extra_tokens_ok, &["--port"])
-        .unwrap_or_else(|| get_str("--port"));
-    let host_str = extract_extra_flag_value(&extra_tokens_ok, &["--host"]).unwrap_or_else(|| {
-        let h = get_str("--host");
-        if h.is_empty() {
-            "127.0.0.1".to_string()
-        } else {
-            h
-        }
-    });
-    let reuse_port =
-        get_bool("--reuse-port") || extra_has_flag(&extra_tokens_ok, &["--reuse-port"]);
+    let port_str = get_str("--port");
+    let host_str = get_str("--host");
+    let host_str = if host_str.is_empty() {
+        "127.0.0.1".to_string()
+    } else {
+        host_str
+    };
+    let reuse_port = get_bool("--reuse-port");
+    if (catalog.contains_flag("--port") || overrides.contains("--port"))
+        && !matches!(port_str.parse::<u16>(), Ok(1..))
+    {
+        report.add_error(
+            t!("validation.port_range").into_owned(),
+            Some("--port".into()),
+        );
+    }
     if opts.check_port
         && !reuse_port
         && let Ok(port) = port_str.parse::<u16>()
@@ -224,9 +233,15 @@ pub fn validate_launch(
     }
 
     // Security warnings
-    let api_key = extract_extra_flag_value(&extra_tokens_ok, &["--api-key"])
-        .unwrap_or_else(|| get_str("--api-key"));
-    if (host_str == "0.0.0.0" || host_str == "::") && api_key.is_empty() {
+    let public = host_str.split(',').map(str::trim).any(|h| {
+        !h.eq_ignore_ascii_case("localhost")
+            && !h.ends_with(".sock")
+            && !h
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if public && get_str("--api-key").is_empty() && get_str("--api-key-file").is_empty() {
         report.add_warning(
             t!("validation.insecure_public_bind", host = &host_str).into_owned(),
             Some("--api-key".into()),
@@ -241,7 +256,24 @@ pub fn validate_launch(
                 ParamValue::Text(s) => !s.trim().is_empty(),
             })
     });
-    if dangerous_active {
+    if dangerous_active
+        || [
+            "--agent",
+            "--tools",
+            "--ui-mcp-proxy",
+            "--mcp-servers-config",
+            "--mcp-servers-json",
+            "--connect-code",
+            "--connect",
+        ]
+        .iter()
+        .any(|&flag| {
+            overrides.contains(flag)
+                && values
+                    .get(flag)
+                    .is_some_and(|v| !v.is_empty() && v.as_bool() != Some(false))
+        })
+    {
         report.add_warning(t!("validation.dangerous_features").into_owned(), None);
     }
 
@@ -257,9 +289,14 @@ pub fn validate_launch(
             Ok(tokens) => {
                 let mut duplicates = HashSet::new();
                 for token in tokens {
+                    let token = token.split('=').next().unwrap_or_default().to_string();
                     if token.starts_with('-')
                         && token[1..].parse::<f64>().is_err()
-                        && catalog.contains_flag(&token)
+                        && let Some(spec) = catalog.get(&token)
+                        && (spec.initial.is_some()
+                            || structured
+                                .get(&spec.canonical_flag)
+                                .is_some_and(|v| !v.is_empty()))
                     {
                         duplicates.insert(token);
                     }
@@ -276,6 +313,15 @@ pub fn validate_launch(
         }
     }
 
+    for issue in report.errors.iter_mut().chain(&mut report.warnings) {
+        if issue
+            .focus_key
+            .as_ref()
+            .is_some_and(|key| overrides.contains(key))
+        {
+            issue.focus_key = Some("launcher.extra_args".into());
+        }
+    }
     report
 }
 
@@ -460,7 +506,21 @@ fn validate_path(
         return;
     }
 
-    if !resolved.is_file() {
+    if spec.canonical_flag == "--model" && resolved.is_file() {
+        if let Err(err) = crate::gguf::read_gguf_summary(&resolved) {
+            if err.kind() == std::io::ErrorKind::InvalidInput {
+                report.add_error(
+                    t!("validation.bad_model").into_owned(),
+                    Some("--model".into()),
+                );
+            } else {
+                report.add_warning(
+                    t!("validation.gguf_warning", error = err.to_string()).into_owned(),
+                    Some("--model".into()),
+                );
+            }
+        }
+    } else if !resolved.is_file() {
         report.add_error(
             t!(
                 "validation.file_not_found",
