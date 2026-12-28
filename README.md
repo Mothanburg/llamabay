@@ -65,6 +65,7 @@ Use **More → Save Preset** to export JSON. Load it via **More → Load Preset*
 
 | Symptom | What to check |
 | --- | --- |
+| No Linux window appears | Run `./llamabay` in a terminal. For `No GPU adapter`, check your graphical session and Vulkan driver. A compatible glibc alone does not guarantee rendering. |
 | Port in use | Choose a free port from 1 to 65535. Check for an existing server or shared router. |
 | Model fails to load | Read the last error in Live Logs. Verify the GGUF download, model path, projector and server version. |
 | Out of memory | Reduce GPU offload layers, context size or concurrent requests. Try a smaller quantization. |
@@ -86,6 +87,8 @@ Use **More → Save Preset** to export JSON. Load it via **More → Load Preset*
 | --- | --- |
 | `llama` b13499 on Linux x64 | Qwen3 Embedding 0.6B Q8_0 on CPU, authenticated health checks under `/local`, embedding inference, stop and restart |
 | Legacy standalone `llama-server` and `ik_llama.cpp` | Help-text parsing fixtures only |
+
+The v0.1.1 candidate opened a window and ran authenticated CPU embedding requests before and after a server restart on Ubuntu 20.04.6 and 24.04 virtual desktops. On 20.04 the container's Mesa 21.2 software renderer failed to create a window. A test-only SwiftShader Vulkan driver worked. Graphics drivers are not bundled.
 
 Native Windows and macOS desktop interaction, GPU inference and chat remain unverified. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
 

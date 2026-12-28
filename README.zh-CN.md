@@ -65,6 +65,7 @@ install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llam
 
 | 现象 | 排查建议 |
 | --- | --- |
+| Linux 下没有出现窗口 | 在终端运行 `./llamabay`。若出现 `No GPU adapter`，请检查桌面会话和 Vulkan 驱动。仅满足 glibc 版本要求仍可能无法渲染。 |
 | 端口被占用 | 在 1–65535 中选择空闲端口，检查是否已有服务或共享路由占用端口。 |
 | 模型加载失败 | 查看实时日志末尾的错误，检查 GGUF 是否完整、路径和投影文件是否正确、服务版本是否支持该模型。 |
 | 显存不足 | 减少 GPU 卸载层数、上下文长度或并发请求数，尝试更小的量化模型。 |
@@ -86,6 +87,8 @@ install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llam
 | --- | --- |
 | `llama` b13499，Linux x64 | Qwen3 Embedding 0.6B Q8_0 的 CPU 加载、`/local` 认证探活、嵌入推理、停止与重启 |
 | 旧版独立 `llama-server`、`ik_llama.cpp` | 仅测试帮助文本解析 |
+
+v0.1.1 候选包已在 Ubuntu 20.04.6 和 24.04 虚拟桌面开窗，重启服务前后均成功完成带认证的 CPU 嵌入推理。20.04 容器自带的 Mesa 21.2 软件渲染器未能创建窗口，改用测试环境提供的 Vulkan SwiftShader 后成功。发布包不包含图形驱动。
 
 尚未实机验证 Windows 和 macOS 桌面交互、GPU 推理及聊天推理。请通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈具体系统、服务版本和后端。
 

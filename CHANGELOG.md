@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.1] - Unreleased
 
 ### Fixed
+- Print the window initialization error and exit if the graphics adapter cannot create a window.
 - Build Linux x64 packages on Ubuntu 20.04 and reject dependencies on glibc newer than 2.31. The v0.1.0 Linux download requires glibc 2.43.
 - Identify the repository explicitly when creating GitHub drafts and verify the existing tag.
 

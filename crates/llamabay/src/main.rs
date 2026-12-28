@@ -19,8 +19,7 @@ mod view_state;
 use std::path::PathBuf;
 
 use gpui_kit::{
-    AppContext as _, Bounds, KeyBinding, TaskExt as _, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 use llamabay_core::i18n;
 use llamabay_core::state::{AppState, PresetFile, StateLoadOutcome, resolve_state_dir};
@@ -205,7 +204,7 @@ fn main() {
             let preset_clone = startup_preset.clone();
             let corrupt_notice_clone = corrupt_backup_notice.clone();
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            let opening = gpui_kit::open_window(options, cx, move |window, cx| {
                 let entity = cx.new(|cx| {
                     LlamaBayApp::new(
                         state_dir_clone,
@@ -225,8 +224,14 @@ fn main() {
                     }
                 });
                 entity
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = opening.await {
+                    eprintln!("LlamaBay could not open its main window: {error:#}");
+                    std::process::exit(1);
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
         });
 }
 

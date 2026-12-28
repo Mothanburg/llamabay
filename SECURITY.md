@@ -10,10 +10,7 @@
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
-Instead, report vulnerabilities privately through either of the following channels:
-
-1. **GitHub Security Advisories (preferred):** Open a private advisory at <https://github.com/Mothanburg/llamabay/security/advisories/new>.
-2. **Maintainer Email:** Send details to `James.Y.Hu@outlook.com` with `[LlamaBay Security]` in the subject line.
+Email the maintainer at [James.Y.Hu@outlook.com](mailto:James.Y.Hu@outlook.com) with `[LlamaBay Security]` in the subject line. If GitHub shows **Report a vulnerability** on the [security advisories page](https://github.com/Mothanburg/llamabay/security/advisories), you can also use that private form.
 
 Please include:
 - A description of the vulnerability and potential impact
