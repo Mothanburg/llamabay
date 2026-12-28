@@ -113,12 +113,6 @@ jobs:
           echo "version_tag=${version_tag}" >> "${GITHUB_OUTPUT}"
           echo "bundle_version=${ws_version}" >> "${GITHUB_OUTPUT}"
 
-      - name: Match bundled download links and checksum examples to the tag
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          sed -E -i.bak "s/llamabay-v[0-9.]+-/llamabay-$GITHUB_REF_NAME-/g; s@/releases/download/v[0-9.]+/@/releases/download/$GITHUB_REF_NAME/@g" README.md README.zh-CN.md
-
       - name: Embed Windows application icon
         if: runner.os == 'Windows'
         shell: pwsh
@@ -152,8 +146,7 @@ jobs:
           chmod +x "${stage}/llamabay"
           cp packaging/llamabay.svg "${stage}/"
           cp packaging/linux/llamabay.desktop "${stage}/llamabay.desktop"
-          cp -R docs "${stage}/"
-          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md CHANGELOG.md "${stage}/"
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.md "${stage}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           tar -tzf "dist/${name}.tar.gz"
           rm -rf "${stage}"
@@ -203,8 +196,7 @@ jobs:
           </dict>
           </plist>
           EOF
-          cp -R docs "${stage}/"
-          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md CHANGELOG.md "${stage}/"
+          cp LICENSE-MIT LICENSE-APACHE THIRD_PARTY_LICENSES.md "${stage}/"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           tar -tzf "dist/${name}.tar.gz"
           rm -rf "${stage}"
@@ -218,8 +210,7 @@ jobs:
           $stage = Join-Path "dist" $name
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/llamabay.exe" (Join-Path $stage "llamabay.exe")
-          Copy-Item "LICENSE-MIT","LICENSE-APACHE","THIRD_PARTY_LICENSES.md","README.md","README.zh-CN.md","CONTRIBUTING.md","CODE_OF_CONDUCT.md","SECURITY.md","CHANGELOG.md" $stage
-          Copy-Item -Recurse "docs" $stage
+          Copy-Item "LICENSE-MIT","LICENSE-APACHE","THIRD_PARTY_LICENSES.md" $stage
           Compress-Archive -Path $stage -DestinationPath (Join-Path "dist" "$name.zip") -Force
           Remove-Item -Recurse -Force $stage
 
@@ -244,7 +235,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
-          path: dist/llamabay-*
+          path: dist/llamabay-${{ steps.meta.outputs.version_tag }}-${{ matrix.target }}.${{ matrix.archive }}
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 7 || 3 }}
           if-no-files-found: error
 
   checksums:
@@ -274,6 +266,7 @@ jobs:
           overwrite: true
           name: release-checksums
           path: dist/SHA256SUMS.txt
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 7 || 3 }}
           if-no-files-found: error
 
   draft:

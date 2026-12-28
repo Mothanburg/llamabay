@@ -26,18 +26,18 @@
 
 | 平台 | 发布包 | 包含内容 |
 | :--- | :--- | :--- |
-| Windows x64 | [`llamabay-v0.1.0-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-pc-windows-msvc.zip) | `llamabay.exe`、许可证与说明文档 |
-| macOS (Apple Silicon) | [`llamabay-v0.1.0-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`、许可证与说明文档 |
-| Linux x64 | [`llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、许可证与说明文档 |
-| 校验和 | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.0/SHA256SUMS.txt) | 全部发布包的 SHA-256 校验值 |
+| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`、许可声明 |
+| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`、许可声明 |
+| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、`llamabay.svg`、许可声明 |
+| 校验和 | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/SHA256SUMS.txt) | 全部发布包的 SHA-256 校验值 |
 
 发布包未签名，也未通过 macOS 公证。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
 
 | 平台 | 校验单个压缩包 |
 | --- | --- |
-| Linux | `sha256sum llamabay-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS | `shasum -a 256 llamabay-v0.1.0-aarch64-apple-darwin.tar.gz` |
-| PowerShell | `Get-FileHash .\llamabay-v0.1.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+| Linux | `sha256sum llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS | `shasum -a 256 llamabay-v0.1.1-aarch64-apple-darwin.tar.gz` |
+| PowerShell | `Get-FileHash .\llamabay-v0.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
 
 Windows SmartScreen 或 macOS Gatekeeper 可能提示发布者未知。请先核实下载来源和校验和。若仍有疑问，请从源码构建，保留系统安全设置。
 

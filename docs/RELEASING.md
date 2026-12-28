@@ -5,8 +5,12 @@
 1. Bump the workspace version in `Cargo.toml`, update the two local packages in `Cargo.lock`, and date the release entry in `CHANGELOG.md`. Keep the README download links on a published release until the new version is public.
 2. Run the [contributor checks](../CONTRIBUTING.md) and push the reviewed commit to `main`. Check the CI run for that exact commit.
 3. In Actions, choose **Release → Run workflow**, select the commit's branch and keep **dry_run** checked. Alternatively push the same commit to a temporary branch such as `release-check/0.1.1`. Both produce test artifacts only. Remove the temporary branch after verification.
-4. Check the three archives and `SHA256SUMS.txt` from the same run. Each native runner extracts the archive, checks the documentation and starts the bundled executable with `--version` and `--help`. These checks do not exercise a desktop or model inference.
+4. Check the three archives and `SHA256SUMS.txt` from the same run. Each native runner extracts the archive, checks the exact file list and license notices and starts the bundled executable with `--version` and `--help`. These checks do not exercise a desktop or model inference.
 5. On each available desktop, test a clean launch, a local GGUF, authenticated health under a prefix, WebUI, stop, exit and restart. Record the OS, server build, backend and any untested cases.
+
+Keep only the application and the three license files (`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_LICENSES.md`) in each package. Linux also ships the desktop entry and SVG icon. The macOS app includes its plist and icon. Link the quick start guides from the release notes.
+
+Actions keeps trial archives and their checksums for 3 days. Tag builds keep them for 7 days for draft recovery. These limits do not affect public release downloads.
 
 ## Linux compatibility
 

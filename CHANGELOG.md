@@ -5,6 +5,12 @@ All notable changes to LlamaBay will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Release packages contain the application, platform integration files and license notices. The release notes link to the English and Chinese setup guides.
+
 ## [0.1.1] - 2026-12-28
 
 The Linux x64 package now targets glibc 2.31, down from 2.43 in v0.1.0. We verified startup and local embedding inference on Ubuntu 20.04 and 24.04. A compatible graphics driver is still required. On Ubuntu 20.04 we used SwiftShader because the stock Mesa software renderer could not open a window.
