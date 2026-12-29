@@ -4,7 +4,7 @@ $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToSt
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products '*' -property installationPath
 if (!$vs) { throw "Visual Studio C++ Build Tools missing" }
-$compiler = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Host*\$arch\cl.exe" |
+$compiler = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Host$arch\$arch\cl.exe" |
     Sort-Object FullName -Descending | Select-Object -First 1
 if (!$compiler) { throw "MSVC compiler missing for $arch" }
 Write-Host "MSVC $compiler"
@@ -22,8 +22,16 @@ function Find-SdkTool($name) {
 $rc = Find-SdkTool 'rc'
 $env:GPUI_FXC_PATH = Find-SdkTool 'fxc'
 Write-Host "Windows SDK $rc $env:GPUI_FXC_PATH"
-& $env:GPUI_FXC_PATH /? | Out-Null
-if ($LASTEXITCODE) { throw "Cannot run fxc.exe" }
+# fxc returns a nonzero status for /?. Exercise the same compiler profile as D3D11.
+$probe = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+try {
+    'float4 main() : SV_Target { return float4(0, 0, 0, 1); }' |
+        Set-Content -Encoding ascii "$probe.hlsl"
+    & $env:GPUI_FXC_PATH /nologo /T ps_5_0 /E main /Fo "$probe.cso" "$probe.hlsl"
+    if ($LASTEXITCODE -or !(Get-Item "$probe.cso").Length) { throw "Shader compilation failed" }
+} finally {
+    Remove-Item "$probe.hlsl", "$probe.cso" -ErrorAction SilentlyContinue
+}
 if ($arch -eq 'arm64') {
     $clang = Get-Command clang-cl.exe -ErrorAction SilentlyContinue
     if (!$clang) {

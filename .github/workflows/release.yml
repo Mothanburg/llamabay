@@ -82,7 +82,7 @@ jobs:
           set -euo pipefail
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
-          version=$("$py" scripts/targets.py version)
+          version=$("$py" scripts/targets.py version | tr -d '\r')
           "$py" scripts/package.py "$TARGET" "$TAG" dist
           if [[ "$RUNNER_OS" == Linux ]]; then
             bash scripts/linux-release.sh test "$ARCHIVE" "$version"
