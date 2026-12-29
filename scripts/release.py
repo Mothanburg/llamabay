@@ -97,7 +97,8 @@ def notes(repo, tag, rows, changelog):
         lines.append(f"| {row['display_name']} | {row.get('minimum_version', 'See README')} | "
                      f"[{name}]({url}/releases/download/{tag}/{name}) | `{command}` |")
     lines.extend(["", "### Verification", "",
-                  "Compare each digest with `SHA256SUMS.txt` before opening the app. "
+                  f"Compare each digest with [`{SUMS}`]({url}/releases/download/{tag}/{SUMS}) "
+                  "before opening the app. "
                   "There is no publisher signing or macOS notarization."])
     return "\n".join(lines) + "\n"
 

@@ -118,6 +118,23 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(body, notes("example/app", "v0.1.1",
                                      dict(reversed(list(self.rows.items()))), self.changes))
 
+    def test_release_links_are_pinned_to_the_tag(self):
+        tag = "v2.3.4"
+        changes = "## [Unreleased]\nFuture\n## [2.3.4]\nCurrent\n## [2.3.3]\nPast"
+        body = notes("example/app", tag, self.rows, changes)
+        self.assertIn("Current", body)
+        self.assertNotIn("Past", body)
+        self.assertNotIn("Future", body)
+        base = f"https://github.com/example/app/releases/download/{tag}/"
+        self.assertIn(f"]({base}{SUMS})", body)
+        for row in self.rows.values():
+            name = filename(row, tag)
+            self.assertIn(f"[{name}]({base}{name})", body)
+            self.assertIn(row["minimum_version"], body)
+            command = {"windows": f"Get-FileHash {name} -Algorithm SHA256",
+                       "linux": f"sha256sum {name}", "macos": f"shasum -a 256 {name}"}
+            self.assertIn(f"`{command[row['os']]}`", body)
+
     def test_legacy_tag(self):
         self.manifest.unlink()
         self.commit()

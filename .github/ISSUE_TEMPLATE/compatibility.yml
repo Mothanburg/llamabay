@@ -32,7 +32,7 @@ body:
     id: environment
     attributes:
       label: OS, architecture and LlamaBay version
-      placeholder: Ubuntu 22.04 x64, glibc 2.35, LlamaBay v0.1.1 (prebuilt)
+      placeholder: Ubuntu 22.04 x64, glibc 2.35, LlamaBay <version> (prebuilt)
     validations:
       required: true
   - type: input

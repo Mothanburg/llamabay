@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag, e.g. v0.1.1
+        description: Existing version tag (vMAJOR.MINOR.PATCH)
         type: string
         required: true
       run_id:

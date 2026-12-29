@@ -1,7 +1,7 @@
 # LlamaBay
 
 [![CI](https://github.com/Mothanburg/llamabay/actions/workflows/ci.yml/badge.svg)](https://github.com/Mothanburg/llamabay/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Mothanburg/llamabay?include_prereleases)](https://github.com/Mothanburg/llamabay/releases)
+[![Release](https://img.shields.io/github/v/release/Mothanburg/llamabay)](https://github.com/Mothanburg/llamabay/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 **English** | [简体中文](README.zh-CN.md)
@@ -20,24 +20,20 @@ Distributed as a single native executable — no Python, Node.js, Electron, or W
 
 ## Download
 
-Check the [latest stable release](https://github.com/Mothanburg/llamabay/releases/latest) or use the versioned download links below.
+Open the [latest stable release](https://github.com/Mothanburg/llamabay/releases/latest) and match your OS and processor to the end of the archive name. Check that release’s download list for available builds.
 
-> **Linux compatibility** — v0.1.1 targets glibc 2.31 or later. v0.1.0 requires 2.43. Check with `getconf GNU_LIBC_VERSION`. See the [source build instructions](#build) for development dependencies.
+| Platform | Processor | Minimum target | Filename suffix |
+| --- | --- | --- | --- |
+| Windows x64 | Intel / AMD | Windows 10 | `x86_64-pc-windows-msvc.zip` |
+| Windows ARM64 | Snapdragon / ARM64 | Windows 11 | `aarch64-pc-windows-msvc.zip` |
+| Linux x64 | Intel / AMD | glibc 2.31 | `x86_64-unknown-linux-gnu.tar.gz` |
+| Linux AArch64 | ARM64 | glibc 2.31 | `aarch64-unknown-linux-gnu.tar.gz` |
+| macOS Apple Silicon | Apple Silicon | macOS 13 | `aarch64-apple-darwin.tar.gz` |
+| macOS Intel | Intel Mac | macOS 13 | `x86_64-apple-darwin.tar.gz` |
 
-| Platform | Archive | Contents |
-| :--- | :--- | :--- |
-| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`, docs and license notices |
-| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`, docs and license notices |
-| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`, `llamabay.desktop`, `llamabay.svg`, docs and license notices |
-| Checksums | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/SHA256SUMS.txt) | SHA-256 digests for all release archives |
+On Linux, check glibc with `getconf GNU_LIBC_VERSION`. Opening a window requires X11 or Wayland and a working Vulkan driver. See [platform requirements](docs/PLATFORMS.md).
 
-v0.1.1 includes project documentation. Future packages keep only the app, desktop integration and license notices. There is no publisher signing or macOS notarization. The linker may add an ad hoc signature. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
-
-| Platform | Verify one archive |
-| --- | --- |
-| Linux | `sha256sum llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS | `shasum -a 256 llamabay-v0.1.1-aarch64-apple-darwin.tar.gz` |
-| PowerShell | `Get-FileHash .\llamabay-v0.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+Download `SHA256SUMS.txt` from the same release. Run the command on the release page for your archive and compare the SHA-256 digest with the entry for that filename. Discard the archive if they differ. This checks file integrity only. There is no publisher signing or macOS notarization. The linker may add an ad hoc signature.
 
 Windows SmartScreen or macOS Gatekeeper may warn about an unrecognized publisher. Check the download source and checksum. If in doubt, build from source and keep system protections enabled.
 
@@ -73,32 +69,7 @@ Use **More → Save Preset** to export JSON. Load it via **More → Load Preset*
 | WebUI returns 401 even though the server is ready | LlamaBay opens the URL without credentials. With an API prefix, some builds also protect the WebUI page. Use an authenticated API client or a browser configured to send the bearer token only to that server. Keep the key out of the URL. |
 | Logs look empty | Clear the filter and check the matched line count. |
 
----
-
-## Supported Platforms & Tested `llama.cpp` Versions
-
-The next release targets all six native builds. The minimum versions below are compatibility goals. Only the three v0.1.1 downloads above are public.
-
-| Platform | CPU | Minimum target | v0.1.1 |
-| --- | --- | --- | --- |
-| Windows x64 | Intel / AMD | Windows 10 | ZIP |
-| Windows ARM64 | Snapdragon / ARM64 | Windows 11 | Source only |
-| Linux x64 | Intel / AMD | glibc 2.31 | tar.gz |
-| Linux ARM64 | AArch64 | glibc 2.31 | Source only |
-| macOS ARM64 | Apple Silicon | macOS 13 | tar.gz |
-| macOS x64 | Intel Mac | macOS 13 | Source only |
-
-Choose a matching llama.cpp build for your CPU and backend. For a format error, compare the target with your system architecture. Linux needs X11 or Wayland, a compatible Vulkan driver and the desktop Portal backend for file dialogs. FreeBSD remains unsupported. See [platform requirements and test evidence](docs/PLATFORMS.md).
-
-| Server | Verified coverage |
-| --- | --- |
-| `llama` b13499 on Linux x64 | Qwen3 Embedding 0.6B Q8_0 on CPU, authenticated health checks under `/local`, embedding inference, stop and restart |
-| Standalone `llama-server` from b6500 sources, Linux x64 development build | Ubuntu 24.04 virtual desktop, CPU embeddings before and after restart |
-| `ik_llama.cpp` | Help-text parsing fixtures only |
-
-In v0.1.1 testing, LlamaBay opened a window and ran authenticated CPU embedding requests before and after a server restart on Ubuntu 20.04.6 and 24.04 virtual desktops. On 20.04 the container's Mesa 21.2 software renderer failed to create a window. A test-only SwiftShader Vulkan driver worked. Graphics drivers are not bundled.
-
-Linux ARM64, Windows and macOS desktop interaction, GPU inference and chat remain unverified. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
+See the [release notes](https://github.com/Mothanburg/llamabay/releases/latest) for desktop and inference coverage. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
 
 ---
 
@@ -208,9 +179,7 @@ Read the [community guidelines](CODE_OF_CONDUCT.md), [CONTRIBUTING.md](CONTRIBUT
 
 ## Roadmap
 
-**v0.1.1** improves Linux compatibility and adds native package checks and draft recovery. See the [release guide](docs/RELEASING.md).
-
-**Planned for v0.2**
+See the [changelog](CHANGELOG.md) for past releases.
 
 - Native Router Mode (`--models-preset models.ini`) bidirectional comment-preserving visual editor
 - Interactive multi-GPU device selector and `--tensor-split` ratio helper

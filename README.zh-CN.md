@@ -1,7 +1,7 @@
 # LlamaBay
 
 [![CI](https://github.com/Mothanburg/llamabay/actions/workflows/ci.yml/badge.svg)](https://github.com/Mothanburg/llamabay/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Mothanburg/llamabay?include_prereleases)](https://github.com/Mothanburg/llamabay/releases)
+[![Release](https://img.shields.io/github/v/release/Mothanburg/llamabay)](https://github.com/Mothanburg/llamabay/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
 
 [English](README.md) | **简体中文**
@@ -20,24 +20,20 @@
 
 ## 下载最新版本
 
-查看 [最新正式版](https://github.com/Mothanburg/llamabay/releases/latest)。下表提供已发布版本的直接下载链接。
+打开 [最新正式版](https://github.com/Mothanburg/llamabay/releases/latest)，按系统和处理器选择文件名以对应后缀结尾的压缩包。实际可用的构建以该版本的下载列表为准。
 
-> **Linux 兼容性**　v0.1.1 支持 glibc 2.31 及以上，v0.1.0 要求 2.43 及以上。用 `getconf GNU_LIBC_VERSION` 查看系统版本。如需[从源码构建](#build)，请先安装图形开发依赖。
+| 平台 | 处理器 | 最低兼容目标 | 文件名后缀 |
+| --- | --- | --- | --- |
+| Windows x64 | Intel / AMD | Windows 10 | `x86_64-pc-windows-msvc.zip` |
+| Windows ARM64 | Snapdragon / ARM64 | Windows 11 | `aarch64-pc-windows-msvc.zip` |
+| Linux x64 | Intel / AMD | glibc 2.31 | `x86_64-unknown-linux-gnu.tar.gz` |
+| Linux AArch64 | ARM64 | glibc 2.31 | `aarch64-unknown-linux-gnu.tar.gz` |
+| macOS Apple Silicon | Apple Silicon | macOS 13 | `aarch64-apple-darwin.tar.gz` |
+| macOS Intel | Intel Mac | macOS 13 | `x86_64-apple-darwin.tar.gz` |
 
-| 平台 | 发布包 | 包含内容 |
-| :--- | :--- | :--- |
-| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`、文档和许可声明 |
-| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`、文档和许可声明 |
-| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、`llamabay.svg`、文档和许可声明 |
-| 校验和 | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/SHA256SUMS.txt) | 全部发布包的 SHA-256 校验值 |
+Linux 用户可用 `getconf GNU_LIBC_VERSION` 查看 glibc 版本。开窗需要 X11 或 Wayland 和可用的 Vulkan 驱动。详见[平台要求](docs/PLATFORMS.md)。
 
-v0.1.1 包含项目文档。后续精简包仅保留应用、桌面集成文件和许可声明。没有发布者签名或 macOS 公证，链接器可能生成临时签名。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
-
-| 平台 | 校验单个压缩包 |
-| --- | --- |
-| Linux | `sha256sum llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS | `shasum -a 256 llamabay-v0.1.1-aarch64-apple-darwin.tar.gz` |
-| PowerShell | `Get-FileHash .\llamabay-v0.1.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256` |
+下载同一版本的 `SHA256SUMS.txt`，按发布页的命令计算压缩包的 SHA-256，逐字比对同名文件的校验值。若不一致，请丢弃文件。校验和仅用于检查文件完整性。应用未经发布者签名或 macOS 公证，链接器可能生成临时签名。
 
 Windows SmartScreen 或 macOS Gatekeeper 可能提示发布者未知。请先核实下载来源和校验和。若仍有疑问，请从源码构建，保留系统安全设置。
 
@@ -73,32 +69,7 @@ install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llam
 | 服务已就绪，但 WebUI 返回 401 | LlamaBay 打开网址时不会附带密钥。设置 API 前缀后，部分版本也会要求 WebUI 页面通过认证。请使用支持认证的 API 客户端，或配置浏览器仅向该服务器发送 Bearer 令牌。请勿将密钥写入网址。 |
 | 日志为空 | 清除过滤条件并查看匹配行数。 |
 
----
-
-## 支持平台与已测试的 `llama.cpp` 版本
-
-下一次发行计划覆盖六个原生目标。下表列出最低兼容性目标，目前公开下载仍为上方三个 v0.1.1 发布包。
-
-| 平台 | 处理器 | 最低目标 | v0.1.1 |
-| --- | --- | --- | --- |
-| Windows x64 | Intel / AMD | Windows 10 | ZIP |
-| Windows ARM64 | Snapdragon / ARM64 | Windows 11 | 仅源码 |
-| Linux x64 | Intel / AMD | glibc 2.31 | tar.gz |
-| Linux ARM64 | AArch64 | glibc 2.31 | 仅源码 |
-| macOS ARM64 | Apple Silicon | macOS 13 | tar.gz |
-| macOS x64 | Intel Mac | macOS 13 | 仅源码 |
-
-请为 CPU 和推理后端选择匹配的 llama.cpp 构建。遇到程序格式错误时，请核对目标架构。Linux 需要 X11 或 Wayland、兼容的 Vulkan 驱动及与桌面匹配的文件选择器 Portal 后端。暂不支持 FreeBSD。详见[平台要求与验证记录](docs/PLATFORMS.md)。
-
-| 服务端 | 已验证范围 |
-| --- | --- |
-| `llama` b13499，Linux x64 | Qwen3 Embedding 0.6B Q8_0 的 CPU 加载、`/local` 认证探活、嵌入推理、停止与重启 |
-| 独立 `llama-server` b6500 源码构建，Linux x64 开发版 | Ubuntu 24.04 虚拟桌面，重启前后均完成 CPU 嵌入推理 |
-| `ik_llama.cpp` | 仅测试帮助文本解析 |
-
-v0.1.1 已在 Ubuntu 20.04.6 和 24.04 虚拟桌面开窗，重启服务前后均成功完成带认证的 CPU 嵌入推理。20.04 容器自带的 Mesa 21.2 软件渲染器未能创建窗口，改用测试环境提供的 Vulkan SwiftShader 后成功。发布包不包含图形驱动。
-
-尚未实机验证 Linux ARM64、Windows 和 macOS 桌面交互、GPU 推理及聊天推理。请通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈具体系统、服务版本和后端。
+各版本的桌面与推理实测范围见[发布说明](https://github.com/Mothanburg/llamabay/releases/latest)。欢迎通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈系统、服务端版本和推理后端。
 
 ---
 
@@ -208,9 +179,7 @@ cargo build --release --locked -p llamabay
 
 ## 路线图
 
-**v0.1.1**　降低 Linux 预编译包的 glibc 要求，验证解压后的三平台程序，支持恢复发布草稿。详见[发布手册](docs/RELEASING.md)。
-
-**v0.2 计划**
+历史更新见[变更日志](CHANGELOG.md)。
 
 - 原生 Router Mode（`--models-preset models.ini`）保留注释的双向可视化编辑器
 - 交互式多 GPU 设备选择与 `--tensor-split` 比例辅助

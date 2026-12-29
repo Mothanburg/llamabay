@@ -1,5 +1,6 @@
+import re
 import unittest
-from targets import filename, release_tag, targets, validate, version
+from targets import ROOT, filename, release_tag, targets, validate, version
 
 
 class TargetTests(unittest.TestCase):
@@ -22,6 +23,19 @@ class TargetTests(unittest.TestCase):
                                arch="aarch64", archive="tar.gz", display_name="bad\nname").items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate([dict(rows[0], **{key: value})] + rows[1:])
+
+    def test_download_guides(self):
+        expected = [(r["display_name"], r["minimum_version"],
+                     r["target"] + "." + r["archive"]) for r in targets().values()]
+        for path in ("README.md", "README.zh-CN.md"):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn("https://github.com/Mothanburg/llamabay/releases/latest)", text)
+                self.assertNotRegex(text, r"llamabay/releases/(?:download|tag)/v|llamabay-v\d+\.\d+\.\d+")
+                rows = re.findall(
+                    r"^\| ([^|]+) \| [^|]+ \| ([^|]+) \| `([^`]+\.(?:zip|tar\.gz))` \|$",
+                    text, re.M)
+                self.assertCountEqual(rows, expected)
 
     def test_tags(self):
         tag = "v" + version()
