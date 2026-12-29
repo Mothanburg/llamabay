@@ -26,12 +26,12 @@ Check the [latest stable release](https://github.com/Mothanburg/llamabay/release
 
 | Platform | Archive | Contents |
 | :--- | :--- | :--- |
-| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`, license notices |
-| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`, license notices |
-| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`, `llamabay.desktop`, `llamabay.svg`, license notices |
+| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`, docs and license notices |
+| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`, docs and license notices |
+| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`, `llamabay.desktop`, `llamabay.svg`, docs and license notices |
 | Checksums | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/SHA256SUMS.txt) | SHA-256 digests for all release archives |
 
-These packages are unsigned and have no macOS notarization. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
+v0.1.1 includes project documentation. Future packages keep only the app, desktop integration and license notices. There is no publisher signing or macOS notarization. The linker may add an ad hoc signature. Download your archive and `SHA256SUMS.txt` from the same release. Compare the digest with the entry for that filename. Discard the archive if they differ. A matching digest checks file integrity only.
 
 | Platform | Verify one archive |
 | --- | --- |
@@ -77,20 +77,28 @@ Use **More → Save Preset** to export JSON. Load it via **More → Load Preset*
 
 ## Supported Platforms & Tested `llama.cpp` Versions
 
-| Platform | Support | Notes |
-| :--- | :--- | :--- |
-| Windows 10/11 (x64) | Prebuilt binary & source | Native DirectX rendering; Win32 Job Object process cleanup |
-| macOS 13+ (Apple Silicon) | Prebuilt `.app` & source | Native Metal / CoreText rendering; macOS Intel supported via source build |
-| Linux (x64) | Prebuilt binary & source | Wayland / X11 + Vulkan (or Mesa); requires standard system libraries (`libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `libvulkan`, `libfontconfig`) |
+The next release targets all six native builds. The minimum versions below are compatibility goals. Only the three v0.1.1 downloads above are public.
+
+| Platform | CPU | Minimum target | v0.1.1 |
+| --- | --- | --- | --- |
+| Windows x64 | Intel / AMD | Windows 10 | ZIP |
+| Windows ARM64 | Snapdragon / ARM64 | Windows 11 | Source only |
+| Linux x64 | Intel / AMD | glibc 2.31 | tar.gz |
+| Linux ARM64 | AArch64 | glibc 2.31 | Source only |
+| macOS ARM64 | Apple Silicon | macOS 13 | tar.gz |
+| macOS x64 | Intel Mac | macOS 13 | Source only |
+
+Choose a matching llama.cpp build for your CPU and backend. For a format error, compare the target with your system architecture. Linux needs X11 or Wayland, a compatible Vulkan driver and the desktop Portal backend for file dialogs. FreeBSD remains unsupported. See [platform requirements and test evidence](docs/PLATFORMS.md).
 
 | Server | Verified coverage |
 | --- | --- |
 | `llama` b13499 on Linux x64 | Qwen3 Embedding 0.6B Q8_0 on CPU, authenticated health checks under `/local`, embedding inference, stop and restart |
-| Legacy standalone `llama-server` and `ik_llama.cpp` | Help-text parsing fixtures only |
+| Standalone `llama-server` from b6500 sources, Linux x64 development build | Ubuntu 24.04 virtual desktop, CPU embeddings before and after restart |
+| `ik_llama.cpp` | Help-text parsing fixtures only |
 
 In v0.1.1 testing, LlamaBay opened a window and ran authenticated CPU embedding requests before and after a server restart on Ubuntu 20.04.6 and 24.04 virtual desktops. On 20.04 the container's Mesa 21.2 software renderer failed to create a window. A test-only SwiftShader Vulkan driver worked. Graphics drivers are not bundled.
 
-Native Windows and macOS desktop interaction, GPU inference and chat remain unverified. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
+Linux ARM64, Windows and macOS desktop interaction, GPU inference and chat remain unverified. [Report compatibility results](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml) with your OS, server build and backend.
 
 ---
 
@@ -170,15 +178,15 @@ llamabay [OPTIONS]
 
 ```bash
 sudo apt update && sudo apt install -y \
-  build-essential clang pkg-config \
+  build-essential clang cmake pkg-config \
   libfontconfig-dev libfreetype-dev \
   libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
   libvulkan-dev libvulkan1 mesa-vulkan-drivers \
   libssl-dev libzstd-dev
 ```
 
-- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
-- **Windows:** Visual Studio Build Tools with the C++ desktop workload (MSVC).
+- **macOS:** Install Xcode Command Line Tools and run `export MACOSX_DEPLOYMENT_TARGET=13.0` in a native terminal on Intel or Apple Silicon.
+- **Windows:** Install native Rust MSVC, Visual Studio C++ desktop tools and a Windows SDK with `rc.exe` and `fxc.exe`. ARM64 also requires LLVM `clang-cl`.
 
 ### Build & Test
 

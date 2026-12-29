@@ -1,10 +1,33 @@
 name: Compatibility report
-description: Report problems with a specific llama.cpp build, backend or operating system
+description: Share a successful configuration or report problems with a specific llama.cpp build, backend or operating system
 title: "[Compatibility] "
 body:
   - type: markdown
     attributes:
       value: Remove keys, tokens, private paths and sensitive model names before sharing output.
+  - type: dropdown
+    id: result
+    attributes:
+      label: Verification outcome
+      options:
+        - Working
+        - Partially working
+        - Failed
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Distribution
+      options:
+        - Published archive
+        - Actions artifact
+        - Source build
+  - type: input
+    id: graphics
+    attributes:
+      label: GPU, driver, desktop environment and display protocol
+      description: Include glibc on Linux and indicate any software rendering.
   - type: input
     id: environment
     attributes:

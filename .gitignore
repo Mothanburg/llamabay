@@ -23,3 +23,10 @@ state.json
 state.json.corrupt.*
 *.gguf
 !state.example.json
+
+# Local packaging intermediates
+*.res
+*.pdb
+*.bak
+*.dSYM/
+target-trial.*/

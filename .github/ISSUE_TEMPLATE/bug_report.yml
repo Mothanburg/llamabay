@@ -13,12 +13,35 @@ body:
     attributes:
       label: Operating System
       options:
-        - Windows (x64)
-        - macOS (Apple Silicon)
-        - macOS (Intel)
-        - Linux (X11)
-        - Linux (Wayland)
+        - Windows
+        - macOS
+        - Linux
         - Other
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS version and desktop environment
+  - type: dropdown
+    id: arch
+    attributes:
+      label: CPU architecture
+      options:
+        - x64 (Intel or AMD)
+        - ARM64 (AArch64, Apple Silicon or Snapdragon)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: display
+    attributes:
+      label: Display protocol
+      options:
+        - Windows or macOS desktop
+        - X11
+        - Wayland
+        - Other or headless
     validations:
       required: true
   - type: input

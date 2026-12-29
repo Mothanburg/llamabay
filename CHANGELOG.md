@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Native build and package checks for Windows ARM64, Linux AArch64 and Intel macOS alongside the existing targets.
+
+### Fixed
+
+- Linux can restart a loopback server while closed HTTP connections remain in TIME_WAIT.
+- Updated the locked zbus dependencies for RUSTSEC-2026-0724.
+
 ### Changed
 
 - Release packages contain the application, platform integration files and license notices. The release notes link to the English and Chinese setup guides.

@@ -26,12 +26,12 @@
 
 | 平台 | 发布包 | 包含内容 |
 | :--- | :--- | :--- |
-| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`、许可声明 |
-| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`、许可声明 |
-| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、`llamabay.svg`、许可声明 |
+| Windows x64 | [`llamabay-v0.1.1-x86_64-pc-windows-msvc.zip`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-pc-windows-msvc.zip) | `llamabay.exe`、文档和许可声明 |
+| macOS (Apple Silicon) | [`llamabay-v0.1.1-aarch64-apple-darwin.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-aarch64-apple-darwin.tar.gz) | `LlamaBay.app`、文档和许可声明 |
+| Linux x64 | [`llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/llamabay-v0.1.1-x86_64-unknown-linux-gnu.tar.gz) | `llamabay`、`llamabay.desktop`、`llamabay.svg`、文档和许可声明 |
 | 校验和 | [`SHA256SUMS.txt`](https://github.com/Mothanburg/llamabay/releases/download/v0.1.1/SHA256SUMS.txt) | 全部发布包的 SHA-256 校验值 |
 
-发布包未签名，也未通过 macOS 公证。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
+v0.1.1 包含项目文档。后续精简包仅保留应用、桌面集成文件和许可声明。没有发布者签名或 macOS 公证，链接器可能生成临时签名。下载当前平台的压缩包和同一版本的 `SHA256SUMS.txt`。将结果与相同文件名所在行比对。若不一致，请丢弃文件。校验和仅用于检查文件完整性。
 
 | 平台 | 校验单个压缩包 |
 | --- | --- |
@@ -77,20 +77,28 @@ install -Dm644 llamabay.svg "$HOME/.local/share/icons/hicolor/scalable/apps/llam
 
 ## 支持平台与已测试的 `llama.cpp` 版本
 
-| 平台 | 支持情况 | 说明 |
-| :--- | :--- | :--- |
-| Windows 10/11 (x64) | 提供预编译包 & 源码构建 | 原生 DirectX 渲染；通过 Win32 Job Object 管理子进程清理 |
-| macOS 13+ (Apple Silicon) | 提供预编译 `.app` & 源码构建 | 原生 Metal / CoreText 渲染；Intel Mac 可通过源码编译使用 |
-| Linux (x64) | 提供预编译包 & 源码构建 | 支持 Wayland / X11 + Vulkan（或 Mesa）；依赖常见桌面图形系统库（`libxcb`、`libxkbcommon`、`libxkbcommon-x11`、`libvulkan`、`libfontconfig`） |
+下一次发行计划覆盖六个原生目标。下表列出最低兼容性目标，目前公开下载仍为上方三个 v0.1.1 发布包。
+
+| 平台 | 处理器 | 最低目标 | v0.1.1 |
+| --- | --- | --- | --- |
+| Windows x64 | Intel / AMD | Windows 10 | ZIP |
+| Windows ARM64 | Snapdragon / ARM64 | Windows 11 | 仅源码 |
+| Linux x64 | Intel / AMD | glibc 2.31 | tar.gz |
+| Linux ARM64 | AArch64 | glibc 2.31 | 仅源码 |
+| macOS ARM64 | Apple Silicon | macOS 13 | tar.gz |
+| macOS x64 | Intel Mac | macOS 13 | 仅源码 |
+
+请为 CPU 和推理后端选择匹配的 llama.cpp 构建。遇到程序格式错误时，请核对目标架构。Linux 需要 X11 或 Wayland、兼容的 Vulkan 驱动及与桌面匹配的文件选择器 Portal 后端。暂不支持 FreeBSD。详见[平台要求与验证记录](docs/PLATFORMS.md)。
 
 | 服务端 | 已验证范围 |
 | --- | --- |
 | `llama` b13499，Linux x64 | Qwen3 Embedding 0.6B Q8_0 的 CPU 加载、`/local` 认证探活、嵌入推理、停止与重启 |
-| 旧版独立 `llama-server`、`ik_llama.cpp` | 仅测试帮助文本解析 |
+| 独立 `llama-server` b6500 源码构建，Linux x64 开发版 | Ubuntu 24.04 虚拟桌面，重启前后均完成 CPU 嵌入推理 |
+| `ik_llama.cpp` | 仅测试帮助文本解析 |
 
 v0.1.1 已在 Ubuntu 20.04.6 和 24.04 虚拟桌面开窗，重启服务前后均成功完成带认证的 CPU 嵌入推理。20.04 容器自带的 Mesa 21.2 软件渲染器未能创建窗口，改用测试环境提供的 Vulkan SwiftShader 后成功。发布包不包含图形驱动。
 
-尚未实机验证 Windows 和 macOS 桌面交互、GPU 推理及聊天推理。请通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈具体系统、服务版本和后端。
+尚未实机验证 Linux ARM64、Windows 和 macOS 桌面交互、GPU 推理及聊天推理。请通过[兼容性表单](https://github.com/Mothanburg/llamabay/issues/new?template=compatibility.yml)反馈具体系统、服务版本和后端。
 
 ---
 
@@ -170,15 +178,15 @@ llamabay [OPTIONS]
 
 ```bash
 sudo apt update && sudo apt install -y \
-  build-essential clang pkg-config \
+  build-essential clang cmake pkg-config \
   libfontconfig-dev libfreetype-dev \
   libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
   libvulkan-dev libvulkan1 mesa-vulkan-drivers \
   libssl-dev libzstd-dev
 ```
 
-- **macOS：** 安装 Xcode Command Line Tools（`xcode-select --install`）。
-- **Windows：** 安装 Visual Studio Build Tools（MSVC C++ 桌面开发工具集）。
+- **macOS：** 安装 Xcode 命令行工具，在 Intel Mac 或 Apple Silicon 原生终端中执行 `export MACOSX_DEPLOYMENT_TARGET=13.0`。
+- **Windows：** 安装对应架构的 Rust MSVC、Visual Studio C++ 桌面开发工具及 Windows SDK（`rc.exe`、`fxc.exe`）。ARM64 还需要 LLVM `clang-cl`。
 
 ### 编译与测试
 

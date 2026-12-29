@@ -1,45 +1,67 @@
 # Releasing LlamaBay
 
-## Prepare a candidate
+## Local native packaging
 
-1. Bump the workspace version in `Cargo.toml`, update the two local packages in `Cargo.lock`, and date the release entry in `CHANGELOG.md`. Keep the README download links on a published release until the new version is public.
-2. Run the [contributor checks](../CONTRIBUTING.md) and push the reviewed commit to `main`. Check the CI run for that exact commit.
-3. In Actions, choose **Release → Run workflow**, select the commit's branch and keep **dry_run** checked. Alternatively push the same commit to a temporary branch such as `release-check/0.1.1`. Both produce test artifacts only. Remove the temporary branch after verification.
-4. Check the three archives and `SHA256SUMS.txt` from the same run. Each native runner extracts the archive, checks the exact file list and license notices and starts the bundled executable with `--version` and `--help`. These checks do not exercise a desktop or model inference.
-5. On each available desktop, test a clean launch, a local GGUF, authenticated health under a prefix, WebUI, stop, exit and restart. Record the OS, server build, backend and any untested cases.
+Start from a clean checkout with [development dependencies](../CONTRIBUTING.md) and Python 3.8+. Build on each native host. Keep the default Cargo target directory. Do not reuse an output directory from another trial.
 
-Keep only the application and the three license files (`LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_LICENSES.md`) in each package. Linux also ships the desktop entry and SVG icon. The macOS app includes its plist and icon. Link the quick start guides from the release notes.
+On Linux x64 or AArch64, install Docker. The host fetches locked crates and passes a read-only registry, toolchain and source into an offline non-root Ubuntu 20.04 build. Each architecture uses a separate image and `target/focal/<triple>/release/llamabay`. A regular host build can require newer glibc.
 
-Actions keeps trial archives and their checksums for 3 days. Tag builds keep them for 7 days for draft recovery. These limits do not affect public release downloads.
-
-## Linux compatibility
-
-The x64 package targets glibc 2.31. The Linux build runs inside Ubuntu 20.04 on a newer host. The image is a build environment only. Use a maintained OS with security updates for everyday use.
-
-On an x86-64 Linux host with Docker and stable Rust, run `bash scripts/linux-release.sh build` at the repository root. Cargo fetches locked sources on the host. The offline container builds `target/focal/release/llamabay`. Use this binary for packaging. A native build on a newer host may require a newer glibc.
-
-The workflow checks the highest glibc version required by the packaged ELF and runs the package on both Ubuntu 20.04 and 24.04. To repeat the checks locally after building the image, place the archive in `dist/` and run the following commands with its actual name and version.
+On macOS, use a native terminal with Xcode tools. Run this sequence on each Linux and macOS host.
 
 ```bash
-archive=dist/llamabay-v0.1.1-dryrun-x86_64-unknown-linux-gnu.tar.gz
-bash scripts/linux-release.sh test "$archive" 0.1.1
-python3 scripts/check_package.py "$archive" 0.1.1
+target=$(python3 scripts/targets.py native)
+version=$(python3 scripts/targets.py version)
+out=$(mktemp -d "$PWD/target-trial.XXXXXXXX")
+if [ "$(uname -s)" = Linux ]; then
+  bash scripts/linux-release.sh build
+else
+  MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p llamabay
+fi
+archive=$(python3 scripts/package.py "$target" "v$version-dryrun" "$out")
+if [ "$(uname -s)" = Linux ]; then
+  bash scripts/linux-release.sh test "$archive" "$version"
+fi
+python3 scripts/check_package.py "$archive" "$version" "$target"
 ```
 
-## Tag and publish
+On either Windows architecture, run in PowerShell from the repository root. The script finds MSVC, selects the native SDK resource compiler and shader compiler where available, checks ARM64 LLVM and embeds the project icon.
 
-After approval, tag the verified commit. Replace the example version and commit with the reviewed values.
+```powershell
+$target = python scripts/targets.py native
+$version = python scripts/targets.py version
+$out = Join-Path "target" ([guid]::NewGuid().ToString())
+./scripts/windows.ps1 -Build
+$archive = python scripts/package.py $target "v$version-dryrun" $out
+python scripts/check_package.py $archive $version $target
+```
+
+Keep only the executable or app bundle and `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_LICENSES.md`. Linux includes the desktop file and SVG. The Mac bundle contains the executable, plist and ICNS. The checker executes the extracted binary, so use only trusted builds.
+
+## Candidate gates
+
+1. Prepare the workspace version, both workspace entries in Cargo.lock and a dated changelog entry for the next release. Keep both download tables on the last published release.
+2. Run the [contributor checks](../CONTRIBUTING.md), audit Cargo.lock and review dependency licenses. Check both `CI` and `Release` on a `release-check/**` branch. Alternatively choose **Release → Run workflow** with **dry_run** enabled. Manual builds can only produce artifacts.
+3. Require six passing native jobs in each matrix. Check machine types, macOS deployment targets and both Linux glibc reports. Check the [desktop list](PLATFORMS.md) wherever hardware is available and report untested items explicitly.
+4. Download all seven artifacts from the same run. Record the run link, SHA, byte sizes and digests. On Linux, use an empty directory and the numeric run ID.
 
 ```bash
-git tag -a v0.1.1 <verified-commit> -m "LlamaBay v0.1.1"
-git push origin refs/tags/v0.1.1
+gh run download "$RUN_ID" --repo Mothanburg/llamabay --pattern 'release-*' --dir artifacts
+mkdir verified
+cp artifacts/release-*/* verified/
+(cd verified && sha256sum -c SHA256SUMS.txt)
 ```
 
-The Release workflow verifies the tag against Cargo, rebuilds and checks all three archives, generates checksums and creates a draft from the matching changelog entry. It compares the SHA-256 of all four uploaded assets with GitHub’s stored digests. Inspect all four uploaded files, the notes, platform requirements and signing status. A maintainer publishes the draft manually. Check anonymous downloads and checksums, then update both README download tables and examples to the published version.
+5. After review, integrate to main and repeat CI and a manual dry run at the final SHA. Trial artifacts expire after three days. Delete temporary verification branches after confirming the results.
 
-## Recover a failed draft
+## Formal release and recovery
 
-- If a build or checksum job failed, fix the underlying failure first. Retry a transient failure from the original Release run.
-- If all four artifacts exist and draft creation failed, check Releases for an existing draft or public version. Inspect partial uploads manually. The recovery workflow refuses to replace an existing release.
-- If there is no release, choose **Actions → Recover release draft → Run workflow** on the default branch. Enter the original tag and the numeric run ID from the tag-triggered Release URL. This separate workflow checks the source repository, event, tag, commit, filenames and SHA-256 sums. It never publishes.
-- Expired artifacts, failed integrity checks or a changed tag require investigation. Never move a published tag to deliver a fix. Use a new patch version.
+Only a pushed version tag matching the workspace version can create an unpublished draft. After release approval, create an annotated tag on the verified commit and push just that tag. The workflow rebuilds every platform, verifies the exact archive set, generates sorted checksums and compares all seven uploaded digests with GitHub. Inspect notes, assets and signing disclosures before publishing manually. Verify anonymous downloads before updating the README links.
+
+- Retry transient failures in the original run. Investigate failed integrity checks, compiler errors and test failures before retrying. Never omit a target or mix artifacts across runs.
+- Tag artifacts expire after seven days. For a failed draft with complete artifacts, check Releases for partial uploads first. Existing drafts and published releases are protected. Investigate partial drafts manually.
+- On the default branch, run **Recover release draft** with the original tag and numeric tag-triggered Release run ID. Recovery checks repository, workflow, event, tag and SHA. It reads Cargo, changelog and platform data directly from that commit. Only v0.1.0 and v0.1.1 may use the historical three-target fallback. Dry runs cannot be used.
+- If artifacts have expired, rebuild from the original verified tag run where possible. Never move a published tag or replace published assets. Use a new patch release for corrections.
+
+## Maintaining the matrix
+
+Edit [targets.json](../packaging/targets.json) and review `python3 scripts/targets.py matrix`. For a seventh platform, extend host and runner validation, the explicit matrix test, binary inspection, native setup, packaging resources, license checks and both README tables. Preserve support for manifests already used in tags. Validate a full dry run before adding download links.
