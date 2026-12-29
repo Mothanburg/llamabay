@@ -7,18 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-29
+
+LlamaBay now ships native x64 and ARM64 builds for Windows, Linux and macOS. Choose the archive that matches your processor. Existing settings and presets work without migration.
+
 ### Added
 
-- Native build and package checks for Windows ARM64, Linux AArch64 and Intel macOS alongside the existing targets.
+- Native downloads for Windows ARM64, Linux AArch64 and Intel Macs.
+- All six builds run core and headless GUI tests, then check the extracted application’s architecture, resources and command-line output.
 
 ### Fixed
 
 - Linux can restart a loopback server while closed HTTP connections remain in TIME_WAIT.
+
+### Security
+
 - Updated the locked zbus dependencies for RUSTSEC-2026-0724.
 
 ### Changed
 
-- Release packages contain the application, platform integration files and license notices. The release notes link to the English and Chinese setup guides.
+- Smaller archives contain the application, desktop integration files and license notices.
+- The download guide explains how to select an archive. Each release lists its own download links and verification commands.
 
 ## [0.1.1] - 2026-12-28
 
