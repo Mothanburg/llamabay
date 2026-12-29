@@ -562,5 +562,57 @@ fn check_port_available(host: &str, port: u16) -> bool {
     } else {
         format!("{bind_host}:{port}")
     };
-    TcpListener::bind(&addr).is_ok()
+    match TcpListener::bind(&addr) {
+        Ok(_) => true,
+        // Older llama.cpp builds use SO_REUSEPORT on Linux. They can restart
+        // while a normal bind still fails on their closed HTTP connections.
+        #[cfg(target_os = "linux")]
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && bind_host == "127.0.0.1" => {
+            let Ok(tcp) = std::fs::read_to_string("/proc/net/tcp") else {
+                return false;
+            };
+            let tcp6 = match std::fs::read_to_string("/proc/net/tcp6") {
+                Ok(table) => table,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(_) => return false,
+            };
+            only_closed_loopback_connections(&tcp, &tcp6, port)
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn only_closed_loopback_connections(tcp: &str, tcp6: &str, port: u16) -> bool {
+    let suffix = format!(":{port:04X}");
+    let loopback = format!("{:08X}{suffix}", u32::from_ne_bytes([127, 0, 0, 1]));
+    let mut closed = false;
+    for line in tcp.lines().chain(tcp6.lines()) {
+        let mut fields = line.split_whitespace();
+        let Some(local) = fields.nth(1) else { continue };
+        if local.ends_with(&suffix) {
+            // Fail closed for any other state or potential wildcard listener.
+            if local != loopback || fields.nth(1) != Some("06") {
+                return false;
+            }
+            closed = true;
+        }
+    }
+    closed
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn restart_only_ignores_loopback_time_wait() {
+    let closed = "0: 0100007F:1234 0100007F:ABCD 06";
+    let listener = "1: 00000000:1234 00000000:0000 0A";
+    let v6 = "2: 00000000000000000000000000000000:1234 remote 0A";
+    assert!(only_closed_loopback_connections(closed, "", 0x1234));
+    assert!(!only_closed_loopback_connections(closed, v6, 0x1234));
+    assert!(!only_closed_loopback_connections(
+        &format!("{closed}\n{listener}"),
+        "",
+        0x1234
+    ));
+    assert!(!only_closed_loopback_connections(closed, "", 0x1235));
 }
