@@ -1,0 +1,50 @@
+name: Native Rust environment
+description: Select and verify the native Rust compiler and desktop dependencies
+inputs:
+  target:
+    description: Native Rust host triple
+    required: true
+  toolchain:
+    description: Rust channel or version
+    default: stable
+  profile:
+    description: Cache namespace
+    default: check
+runs:
+  using: composite
+  steps:
+    - name: Install native Rust
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}-${{ inputs.target }}
+        TARGET: ${{ inputs.target }}
+        ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt,clippy
+        rustup override set "$TOOLCHAIN"
+        py=python3
+        if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+        RUNNER_ARCH="$ARCH" "$py" scripts/targets.py native "$TARGET"
+        if [[ "$RUNNER_OS" == macOS ]]; then
+          xcodebuild -version
+          xcrun --show-sdk-version
+          clang --version
+        fi
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: ./scripts/windows.ps1
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential clang cmake pkg-config \
+          libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev \
+          libxkbcommon-x11-dev libx11-xcb-dev libvulkan-dev libvulkan1 \
+          mesa-vulkan-drivers libssl-dev libzstd-dev
+        clang --version
+        pkg-config --modversion wayland-client xkbcommon-x11 vulkan
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.profile }}-${{ inputs.target }}-${{ inputs.toolchain }}-${{ hashFiles('Cargo.lock') }}
+        cache-targets: ${{ inputs.profile != 'release' || runner.os != 'Linux' }}

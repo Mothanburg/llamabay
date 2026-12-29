@@ -2,19 +2,26 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'release-check/**']
   pull_request:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
 
 jobs:
   workflows:
-    name: Check workflows
-    runs-on: ubuntu-latest
+    name: Check workflows and release tools
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.targets.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
       - name: Lint workflows
@@ -25,71 +32,40 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-      - name: Check release scripts
-        run: |
+      - run: |
           bash -n scripts/create-draft.sh
           bash -n scripts/linux-release.sh
+          python3 -m compileall -q scripts
           python3 -m unittest discover -s scripts -p 'test_*.py'
+      - id: targets
+        run: python3 scripts/targets.py matrix >> "$GITHUB_OUTPUT"
 
-  core-tests:
-    name: Core Tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  minimum:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run llamabay-core tests
-        run: cargo test -p llamabay-core --locked
-
-  lint:
-    name: Format & Clippy
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/native
         with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Linux GUI dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang pkg-config \
-            libfontconfig-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libvulkan-dev libvulkan1 mesa-vulkan-drivers \
-            libssl-dev libzstd-dev
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets --features test-support --locked -- -D warnings
+          target: x86_64-unknown-linux-gnu
+          toolchain: '1.100.0'
+      - run: cargo check --workspace --locked
 
-  gui-tests:
-    name: GUI Check & Tests (${{ matrix.os }})
+  native:
+    name: Verify (${{ matrix.target }})
+    needs: workflows
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+      matrix: ${{ fromJSON(needs.workflows.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Linux GUI dependencies
-        if: runner.os == 'Linux'
+      - uses: ./.github/actions/native
+        with:
+          target: ${{ matrix.target }}
+      - if: matrix.runner == 'ubuntu-24.04'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential clang pkg-config \
-            libfontconfig-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libvulkan-dev libvulkan1 mesa-vulkan-drivers \
-            libssl-dev libzstd-dev
-      - name: Check workspace
-        run: cargo check --workspace --locked
-      - name: Run GUI headless integration tests
-        run: cargo test -p llamabay --features test-support --locked
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --features test-support --locked -- -D warnings
+      - run: cargo check --workspace --locked
+      - run: cargo test -p llamabay-core --locked
+      - run: cargo test -p llamabay --features test-support --locked
